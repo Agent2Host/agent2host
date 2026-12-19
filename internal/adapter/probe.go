@@ -50,6 +50,7 @@ func ProbeBinary(hostID, bin string, look LookPathFunc, version VersionFunc) (Pr
 		ver = "unknown"
 	}
 	p.HostVersion = ver
-	p.Fingerprint = Fingerprint(hostID, p.HostVersion, p.Executable)
+	p.Capabilities = DiscoverCapabilities(hostID, p.Executable, p.HostVersion, nil)
+	p.Fingerprint = Fingerprint(hostID, p.HostVersion, p.Executable, p.Capabilities.Digest())
 	return p, nil
 }

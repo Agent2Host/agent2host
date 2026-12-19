@@ -3,7 +3,6 @@ package kiro
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/compatibility"
@@ -14,11 +13,8 @@ func reconcileSemanticKiro(run *space.ResolvedAgentRun, intent adapter.ControlIn
 	if run == nil {
 		return fmt.Errorf("%w: nil run", adapter.ErrSemanticMismatch)
 	}
-	if intent.Has(adapter.ControlIsolation) {
-		home, ok := lp.Env[EnvHome]
-		if !ok || !strings.Contains(home, HomeDirRel) {
-			return fmt.Errorf("%w: %s must point at isolated kiro-home", adapter.ErrSemanticMismatch, EnvHome)
-		}
+	if _, ok := lp.Env[EnvHome]; ok {
+		return fmt.Errorf("%w: %s must not redirect the user's Kiro home", adapter.ErrSemanticMismatch, EnvHome)
 	}
 	if adapter.LaunchArgPresent(lp.Args, "--agent") {
 		if agent, ok := adapter.LaunchArgValue(lp.Args, "--agent"); !ok || agent != run.AgentID {
@@ -41,7 +37,11 @@ func reconcileSemanticKiro(run *space.ResolvedAgentRun, intent adapter.ControlIn
 			}
 		}
 		if intent.Has(adapter.ControlApprovals) {
-			if err := reconcileKiroToolsSettings(run, doc); err != nil {
+			if _, hasV3 := doc["permissions"]; hasV3 {
+				if err := reconcileKiroPermissions(run, report, doc); err != nil {
+					return err
+				}
+			} else if err := reconcileKiroToolsSettings(run, doc); err != nil {
 				return err
 			}
 		}
@@ -50,10 +50,25 @@ func reconcileSemanticKiro(run *space.ResolvedAgentRun, intent adapter.ControlIn
 }
 
 func reconcileKiroTools(run *space.ResolvedAgentRun, report compatibility.Report, doc map[string]any) error {
-	want := kiroTools(run, report)
+	want := kiroNativeTools(run, report)
 	got := stringSliceField(doc, "tools")
 	if !adapter.StringSetEqual(got, want) {
 		return fmt.Errorf("%w: kiro tools list does not match permission synthesis", adapter.ErrSemanticMismatch)
+	}
+	return nil
+}
+
+func reconcileKiroPermissions(run *space.ResolvedAgentRun, report compatibility.Report, doc map[string]any) error {
+	want, err := json.Marshal(map[string]any{"rules": kiroPermissionRules(run, report)})
+	if err != nil {
+		return err
+	}
+	gotRaw, err := json.Marshal(doc["permissions"])
+	if err != nil {
+		return fmt.Errorf("%w: permissions not serializable", adapter.ErrSemanticMismatch)
+	}
+	if string(gotRaw) != string(want) {
+		return fmt.Errorf("%w: kiro permissions do not match synthesis", adapter.ErrSemanticMismatch)
 	}
 	return nil
 }

@@ -7,11 +7,12 @@ import (
 
 // ProbeResult is observed Host-install facts. It must not carry Evaluate fields.
 type ProbeResult struct {
-	HostID      string
-	HostVersion string
-	Fingerprint string
-	Executable  string
-	Found       bool
+	HostID       string
+	HostVersion  string
+	Fingerprint  string
+	Executable   string
+	Found        bool
+	Capabilities CapabilitySnapshot
 }
 
 // FixtureDriver returns canned Probe/Assessment facts. It is a test driver,

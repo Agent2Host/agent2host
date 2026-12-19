@@ -579,8 +579,13 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 		}
 	}
 	printReadProtection(stderr, requireStrictRead, host, out.Report, pctx)
+	if evProbe, selErr := checkHosts.Select(host); selErr == nil {
+		if probe, probeErr := evProbe.Probe(); probeErr == nil && probe.Found && !probe.Capabilities.Satisfied() {
+			fmt.Fprintf(stderr, "this Host is missing required launch capabilities: %s\n", strings.Join(probe.Capabilities.Missing, ", "))
+		}
+	}
 	if !adapter.HostVersionVerified(host, out.Report.Host.Version) && out.Report.Host.Version != "" && out.Report.Host.Version != "unknown" {
-		fmt.Fprintf(stderr, "host version %q is not in the adapter verified set; mappings may differ\n", out.Report.Host.Version)
+		fmt.Fprintf(stderr, "host version %q is outside the historically verified family; launch still depends on discovered capabilities\n", out.Report.Host.Version)
 	}
 	if out.Report.Decision == "refused" {
 		return ExitRefused

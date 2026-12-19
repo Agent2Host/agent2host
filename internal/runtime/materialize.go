@@ -64,6 +64,11 @@ func rootFor(p Prepared, class adapter.DestinationClass) (string, error) {
 			return "", fmt.Errorf("%w: auth_profile requires a bound Auth Profile", ErrPathEscape)
 		}
 		return p.AuthProfile, nil
+	case adapter.DestNativeHome:
+		if p.NativeHome == "" {
+			return "", fmt.Errorf("%w: native_home requires the user's Host home", ErrPathEscape)
+		}
+		return p.NativeHome, nil
 	case adapter.DestWorkingDir:
 		return "", fmt.Errorf("%w: refusing user working-directory destinations", ErrPathEscape)
 	default:

@@ -1,6 +1,8 @@
 package codex
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/agent2host/agent2host/internal/adapter"
@@ -8,24 +10,17 @@ import (
 	"github.com/agent2host/agent2host/internal/space"
 )
 
-// Codex Adapter dictionary (not Source). Isolation roots per run:
+// Codex Adapter dictionary (not Source). Launch the user's installed Codex
+// with its own ~/.codex login and config. Session rules are overlaid with -c.
 //
-//	$A2H_PRIVATE/codex-home/   == CODEX_HOME (secrets; NOT --add-dir)
-//	  auth.json                     // opaque blob from Auth Profile at Execute
-//	  config.toml                   // this-run developer_instructions, mcp, permissions
-//	  AGENTS.md                     // SOP mirror (instruction chain)
-//	  skills/<id>/SKILL.md          // Codex only scans cwd + CODEX_HOME for skills
-//	$A2H_AUTH_PROFILE/         // durable opaque auth.json only
-//	$A2H_WORKSPACE/            // --add-dir surface only
-//	  AGENTS.md, mcp scripts, contexts
-//
-// Login: adapter declares an opaque auth.json bind. Runtime does not parse it
-// or import ~/.codex. Do not write user Codex config.
+//	$A2H_PRIVATE/codex-home/config.toml   // generated session rules, loaded via -c
+//	$A2H_WORKSPACE/AGENTS.md              // SOP
+//	~/.codex/skills/<id>/SKILL.md         // session skills in the native home
 const (
 	HomeDirRel   = "codex-home"
 	ConfigRel    = HomeDirRel + "/config.toml"
 	AgentsRel    = HomeDirRel + "/AGENTS.md"
-	SkillsDirRel = HomeDirRel + "/skills"
+	SkillsDirRel = "skills"
 	EnvHome      = "CODEX_HOME"
 )
 
@@ -38,7 +33,6 @@ func Intent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapter.Cont
 		{Kind: adapter.ControlSandbox, Via: adapter.ViaProjectionFile, Rel: ConfigRel, Derivation: "codex: config.toml permissions.a2h filesystem+network"},
 		{Kind: adapter.ControlPermissions, Via: adapter.ViaProjectionFile, Rel: ConfigRel, Derivation: "codex: config.toml default_permissions profile"},
 		{Kind: adapter.ControlApprovals, Via: adapter.ViaLaunchArg, Rel: "--ask-for-approval", Derivation: "codex: --ask-for-approval on_boundary|always|never"},
-		{Kind: adapter.ControlIsolation, Via: adapter.ViaNamedConfig, Rel: EnvHome, Derivation: "codex: CODEX_HOME run-private codex-home"},
 	}
 	adapter.AppendEnvironmentSecrets(&c, run)
 	for _, sid := range adapter.SortedMCPServerIDs(run) {
@@ -58,7 +52,7 @@ func Intent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapter.Cont
 	return c
 }
 
-func projectCodex(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
+func projectCodex(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan, dialect string) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
 	sop := ""
 	for _, f := range files {
 		if f.RelPath == "AGENTS.md" || strings.HasSuffix(f.RelPath, "/AGENTS.md") {
@@ -70,7 +64,7 @@ func projectCodex(run *space.ResolvedAgentRun, report compatibility.Report, file
 		sop = string(adapter.CopyContent(run, run.SOP))
 	}
 	sop = string(adapter.WrapNamedAgentSOP(run, []byte(sop)))
-	cfg, extras := codexConfigTOML(run, report, sop)
+	cfg, extras := codexConfigTOML(run, report, sop, dialect)
 	files = append(files, extras...)
 	files = append(files, adapter.ProjectionFile{
 		RelPath: ConfigRel, Class: adapter.DestHostPrivate, Content: cfg, FromContent: "adapter:codex-config",
@@ -80,19 +74,28 @@ func projectCodex(run *space.ResolvedAgentRun, report compatibility.Report, file
 	})
 
 	approval := ApprovalFlag(run)
-	// Do not pass --sandbox: that flag selects the legacy sandbox_mode model
-	// and ignores default_permissions. The permission profile lives in CODEX_HOME/config.toml.
-	// --add-dir is workspace only (skills / MCP scripts). CODEX_HOME stays private.
-	args := []string{
-		"--disable", "apps",
-		"--ask-for-approval", approval,
-		"--add-dir", adapter.WorkspaceToken,
+	var args []string
+	if dialect == adapter.DialectCodexSandboxMode {
+		args = []string{
+			"--sandbox", codexSandboxFlag(run),
+			"--add-dir", adapter.WorkspaceToken,
+		}
+		if approval != "" {
+			args = append([]string{"--ask-for-approval", approval}, args...)
+		}
+	} else {
+		// Do not pass --sandbox: that flag selects the legacy sandbox_mode model
+		// and ignores default_permissions. Session rules are applied with -c.
+		args = []string{
+			"--ask-for-approval", approval,
+			"--add-dir", adapter.WorkspaceToken,
+		}
 	}
+	args = append(args, CodexConfigCLIOverrides(cfg)...)
 	lp.Args = args
-	if lp.Env == nil {
-		lp.Env = map[string]string{}
+	if lp.Env != nil {
+		delete(lp.Env, EnvHome)
 	}
-	lp.Env[EnvHome] = adapter.PrivateToken + "/" + HomeDirRel
 	lp.WorkingDirClass = adapter.DestWorkingDir
 	return files, lp
 }
@@ -126,25 +129,25 @@ func ApprovalFlag(run *space.ResolvedAgentRun) string {
 	}
 }
 
-func codexConfigTOML(run *space.ResolvedAgentRun, report compatibility.Report, sop string) ([]byte, []adapter.ProjectionFile) {
+func codexConfigTOML(run *space.ResolvedAgentRun, report compatibility.Report, sop, dialect string) ([]byte, []adapter.ProjectionFile) {
 	var b strings.Builder
 	var extras []adapter.ProjectionFile
 	b.WriteString("# Generated by Agent2Host Codex Adapter — not Source of Truth.\n")
-	b.WriteString("# Hermetic session: disable global Apps MCP; only projected servers below.\n")
-	// Use dotted keys. A [features] table header would own every following
-	// key until the next [table], which broke developer_instructions (Codex
-	// expected features.* to be booleans).
-	b.WriteString("features.apps = false\n")
+	b.WriteString("# Native Codex capabilities stay available; Agent scope is permissions/sandbox.\n")
 	b.WriteString("developer_instructions = ")
 	b.WriteString(adapter.QuoteTOMLString(sop))
 	b.WriteByte('\n')
 	b.WriteString("approval_policy = ")
 	b.WriteString(adapter.QuoteTOMLString(ApprovalFlag(run)))
 	b.WriteByte('\n')
-	b.WriteString("default_permissions = ")
-	b.WriteString(adapter.QuoteTOMLString(codexPermissionProfileName))
-	b.WriteByte('\n')
-	b.WriteString(codexPermissionProfileTOML(run))
+	if dialect == adapter.DialectCodexSandboxMode {
+		b.WriteString(codexLegacySandboxTOML(run))
+	} else {
+		b.WriteString("default_permissions = ")
+		b.WriteString(adapter.QuoteTOMLString(codexPermissionProfileName))
+		b.WriteByte('\n')
+		b.WriteString(codexPermissionProfileTOML(run))
+	}
 	b.WriteString("# Hooks: Agent2Host events are not yet projected into Codex hook TOML (approximate).\n")
 
 	for _, sid := range adapter.IncludedMCPServerIDs(run, report) {
@@ -231,6 +234,19 @@ func codexPermissionProfileTOML(run *space.ResolvedAgentRun) string {
 	return b.String()
 }
 
+func codexLegacySandboxTOML(run *space.ResolvedAgentRun) string {
+	var b strings.Builder
+	b.WriteString("sandbox_mode = ")
+	b.WriteString(adapter.QuoteTOMLString(codexSandboxFlag(run)))
+	b.WriteByte('\n')
+	if adapter.NetworkDenied(run) {
+		b.WriteString("sandbox_workspace_write.network_access = false\n")
+	} else {
+		b.WriteString("sandbox_workspace_write.network_access = true\n")
+	}
+	return b.String()
+}
+
 func codexWorkspaceFSAccess(run *space.ResolvedAgentRun) string {
 	if !adapter.FSReadAllowed(run) {
 		return "deny"
@@ -239,4 +255,96 @@ func codexWorkspaceFSAccess(run *space.ResolvedAgentRun) string {
 		return "read"
 	}
 	return "write"
+}
+
+// CodexConfigCLIOverrides turns a generated session config into Codex -c flags
+// so the user's ~/.codex stays in place.
+func CodexConfigCLIOverrides(raw []byte) []string {
+	doc, err := adapter.ParseTOMLMap(raw)
+	if err != nil {
+		return nil
+	}
+	var pairs []string
+	flattenTOMLOverrides("", doc, &pairs)
+	sort.Strings(pairs)
+	out := make([]string, 0, len(pairs)*2)
+	for _, pair := range pairs {
+		out = append(out, "-c", pair)
+	}
+	return out
+}
+
+// ReplaceCodexConfigCLIOverrides swaps previously generated -c pairs for a
+// freshly overlaid config, keeping the rest of the launch args.
+func ReplaceCodexConfigCLIOverrides(args []string, raw []byte) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" && i+1 < len(args) {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return append(out, CodexConfigCLIOverrides(raw)...)
+}
+
+func flattenTOMLOverrides(prefix string, value any, out *[]string) {
+	switch v := value.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			next := tomlOverrideKey(prefix, k)
+			flattenTOMLOverrides(next, v[k], out)
+		}
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			parts = append(parts, tomlOverrideLiteral(item))
+		}
+		*out = append(*out, prefix+"=["+strings.Join(parts, ",")+"]")
+	default:
+		if prefix == "" {
+			return
+		}
+		*out = append(*out, prefix+"="+tomlOverrideLiteral(v))
+	}
+}
+
+func tomlOverrideKey(prefix, key string) string {
+	part := key
+	if key == "" || strings.ContainsAny(key, ".:\"'") {
+		part = adapter.QuoteTOMLString(key)
+	}
+	if prefix == "" {
+		return part
+	}
+	return prefix + "." + part
+}
+
+func tomlOverrideLiteral(v any) string {
+	switch t := v.(type) {
+	case string:
+		return adapter.QuoteTOMLString(t)
+	case bool:
+		if t {
+			return "true"
+		}
+		return "false"
+	case int64:
+		return fmt.Sprintf("%d", t)
+	case float64:
+		return fmt.Sprintf("%v", t)
+	case []any:
+		parts := make([]string, 0, len(t))
+		for _, item := range t {
+			parts = append(parts, tomlOverrideLiteral(item))
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	default:
+		return adapter.QuoteTOMLString(fmt.Sprint(t))
+	}
 }

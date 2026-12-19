@@ -3,9 +3,12 @@ package runtime
 import (
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 
 	"github.com/agent2host/agent2host/internal/adapter"
+	"github.com/agent2host/agent2host/internal/adapter/codex"
 	"github.com/agent2host/agent2host/internal/compatibility"
 )
 
@@ -59,9 +62,20 @@ func Execute(p Prepared, auth *Authorization, report compatibility.Report, opts 
 	if err != nil {
 		return failExecute(p, report, out, ClassInfra, "auth_profile", err, true)
 	}
+	p = attachNativeHome(p, plans.Projection.HostID, opts.Getenv)
+	p, err = backupNativeHomeFiles(p, plans.Projection)
+	if err != nil {
+		return failExecute(p, report, out, ClassInfra, "native_home", err, true)
+	}
 	if err := materialize(p, plans.Projection); err != nil {
+		_ = restoreNativeHomeFiles(p)
 		return failExecute(p, report, out, ClassInfra, "materialize", err, true)
 	}
+	defer func() {
+		if rerr := restoreNativeHomeFiles(p); rerr != nil && err == nil {
+			err = rerr
+		}
+	}()
 	if err := expandWorkspaceInFiles(p, plans.Projection); err != nil {
 		return failExecute(p, report, out, ClassInfra, "materialize", err, true)
 	}
@@ -143,7 +157,13 @@ func Execute(p Prepared, auth *Authorization, report compatibility.Report, opts 
 	stopPersist := watchHostAuth(p, opts.HostState)
 	defer stopPersist()
 	exe := plans.Launch.Executable
-	cmd := exec.Command(exe, expandLaunchArgs(p, append(append([]string{}, plans.Launch.Args...), bind.Args...))...)
+	launchArgs := append(append([]string{}, plans.Launch.Args...), bind.Args...)
+	if plans.Projection.HostID == adapter.HostCodex {
+		if raw, rerr := os.ReadFile(filepath.Join(p.Private, "codex-home", "config.toml")); rerr == nil {
+			launchArgs = codex.ReplaceCodexConfigCLIOverrides(launchArgs, raw)
+		}
+	}
+	cmd := exec.Command(exe, expandLaunchArgs(p, launchArgs)...)
 	cmd.Dir = launchCWD(p, plans.Launch.WorkingDirClass)
 	// Minimal parent env + Plan env + Host-state bind env + authorized secrets.
 	// Do not inherit the full parent process environment.

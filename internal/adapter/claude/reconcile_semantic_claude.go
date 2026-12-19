@@ -41,12 +41,8 @@ func reconcileSemanticClaude(run *space.ResolvedAgentRun, intent adapter.Control
 			return fmt.Errorf("%w: --settings must load %s", adapter.ErrSemanticMismatch, SettingsRel)
 		}
 	}
-	if intent.Has(adapter.ControlIsolation) {
-		v, ok := lp.Env[EnvConfig]
-		want := adapter.AuthProfileToken
-		if !ok || v != want {
-			return fmt.Errorf("%w: %s must be %s", adapter.ErrSemanticMismatch, EnvConfig, want)
-		}
+	if _, ok := lp.Env[EnvConfig]; ok {
+		return fmt.Errorf("%w: %s must not redirect the user's Claude settings", adapter.ErrSemanticMismatch, EnvConfig)
 	}
 	if intent.Has(adapter.ControlMCP) {
 		if !adapter.LaunchArgPresent(lp.Args, "--strict-mcp-config") {

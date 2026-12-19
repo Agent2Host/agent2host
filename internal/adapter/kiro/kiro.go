@@ -11,24 +11,23 @@ import (
 	"github.com/agent2host/agent2host/internal/space"
 )
 
-// Kiro Adapter dictionary (not Source). One isolation root per run:
+// Kiro Adapter dictionary (not Source). Launch the user's installed Kiro
+// with its own ~/.kiro settings and login. Session agent files are written
+// into that native home and restored after the run.
 //
-//	$A2H_WORKSPACE/kiro-home/   == KIRO_HOME
-//	  agents/<id>.json
-//	  skills/<id>/SKILL.md
-//	  settings/cli.json
+//	~/.kiro/agents/<id>.json
+//	~/.kiro/skills/<id>/SKILL.md
+//	$A2H_WORKSPACE/kiro-home/projection/sop.md
 //
 // SOP body is embedded in the agent prompt. Contexts stay under the workspace
 // root and are referenced via file://$A2H_WORKSPACE/…. Local Kiro CLI has
 // no OS sandbox — Assess stays unsupported/none; required:true refuses.
-//
-// Auth: login is not under KIRO_HOME (Application Support sqlite / IdP).
-// Isolated KIRO_HOME still whoami-logged-in. Runtime does not copy Kiro auth.
 const (
 	HomeDirRel   = "kiro-home"
-	AgentsDirRel = HomeDirRel + "/agents"
-	SkillsDirRel = HomeDirRel + "/skills"
+	AgentsDirRel = "agents"
+	SkillsDirRel = "skills"
 	SettingsRel  = HomeDirRel + "/settings/cli.json"
+	SandboxRel   = "settings/sandbox.json"
 	SOPRel       = HomeDirRel + "/projection/sop.md"
 	EnvHome      = "KIRO_HOME"
 )
@@ -63,16 +62,25 @@ func kiroIntent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapter.
 	}
 	agentRel := AgentsDirRel + "/" + run.AgentID + ".json"
 	var c adapter.ControlIntent
-	c.Controls = []adapter.PlannedControl{
-		{Kind: adapter.ControlPermissions, Via: adapter.ViaProjectionFile, Rel: agentRel, Derivation: "kiro: agent.json tools list (FS-scoped allow/deny)"},
-		{Kind: adapter.ControlApprovals, Via: adapter.ViaProjectionFile, Rel: agentRel, Derivation: "kiro: agent.json tools list (implicit on_boundary)"},
-		{Kind: adapter.ControlIsolation, Via: adapter.ViaNamedConfig, Rel: EnvHome, Derivation: "kiro: KIRO_HOME run-private kiro-home"},
+	permVia := "kiro: agent.json toolsSettings FS/network scope"
+	apprVia := "kiro: agent.json allowedTools + toolsSettings"
+	if probe.Capabilities.Dialect == adapter.DialectKiroAgentJSONV3 {
+		permVia = "kiro: agent.json permissions.rules + sandbox.json"
+		apprVia = "kiro: agent.json permissions.rules"
+		c.Controls = append(c.Controls, adapter.PlannedControl{
+			Kind: adapter.ControlSandbox, Via: adapter.ViaProjectionFile, Rel: SandboxRel,
+			Derivation: "kiro: settings/sandbox.json enabled + networkAccess",
+		})
 	}
+	c.Controls = append(c.Controls,
+		adapter.PlannedControl{Kind: adapter.ControlPermissions, Via: adapter.ViaProjectionFile, Rel: agentRel, Derivation: permVia},
+		adapter.PlannedControl{Kind: adapter.ControlApprovals, Via: adapter.ViaProjectionFile, Rel: agentRel, Derivation: apprVia},
+	)
 	adapter.AppendEnvironmentSecrets(&c, run)
 	for _, sid := range adapter.SortedMCPServerIDs(run) {
 		c.Controls = append(c.Controls, adapter.PlannedControl{
 			Kind: adapter.ControlMCP, ID: sid, Via: adapter.ViaProjectionFile, Rel: agentRel,
-			Derivation: "kiro: agent.json mcpServers + tools allowlist",
+			Derivation: "kiro: agent.json mcpServers + declared MCP tools",
 		})
 	}
 	adapter.AppendMCPSecrets(&c, run)
@@ -102,8 +110,8 @@ func kiroAssessSOP(a compatibility.Assessment, probe adapter.ProbeResult) compat
 	return a
 }
 
-func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
-	// Projection dictionary for Kiro Custom Agent under kiro-home/ (KIRO_HOME).
+func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan, dialect string) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
+	// Projection dictionary for a Kiro Custom Agent in the user's native home.
 	// Identity-perfect SOP is still approximate; Launch is allowed for functional use.
 	for i, f := range files {
 		if f.RelPath != SOPRel {
@@ -113,7 +121,7 @@ func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files
 		break
 	}
 	agentRel := AgentsDirRel + "/" + run.AgentID + ".json"
-	card, extras := kiroAgentDoc(run, report)
+	card, extras := kiroAgentDoc(run, report, dialect)
 	files = append(files, extras...)
 	replaced := false
 	for i, f := range files {
@@ -125,28 +133,28 @@ func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files
 	}
 	if !replaced {
 		files = append(files, adapter.ProjectionFile{
-			RelPath: agentRel, Class: adapter.DestProjection, Content: card, FromContent: run.AgentSpec,
+			RelPath: agentRel, Class: adapter.DestNativeHome, Content: card, FromContent: run.AgentSpec,
 		})
 	}
-	settings, _ := json.MarshalIndent(map[string]any{
-		// Feasibility: avoid ambient steering / default skills under isolated home.
-		"chat.disableInheritingDefaultResources": true,
-	}, "", "  ")
-	settings = append(settings, '\n')
-	files = append(files, adapter.ProjectionFile{
-		RelPath: SettingsRel, Class: adapter.DestProjection, Content: settings, FromContent: "adapter:kiro-settings",
-	})
-	// Default launch is CLI 2.x agent discovery under KIRO_HOME.
-	// Do NOT force --v3: V3 (early-access harness) does not load the same
-	// agent JSON that `kiro-cli agent list` shows under KIRO_HOME on 2.20.1
-	// ("agent not found, using default"). Probe records the installed binary
-	// version; a later slice may emit a V3-native card and pass --v3 only when
-	// that load path is verified for the probed build.
-	lp.Args = []string{"--agent", run.AgentID}
-	if lp.Env == nil {
-		lp.Env = map[string]string{}
+	for i, f := range files {
+		if f.RelPath == agentRel {
+			files[i].Class = adapter.DestNativeHome
+		}
+		if strings.HasPrefix(f.RelPath, SkillsDirRel+"/") {
+			files[i].Class = adapter.DestNativeHome
+		}
 	}
-	lp.Env[EnvHome] = adapter.WorkspaceToken + "/" + HomeDirRel
+	if dialect == adapter.DialectKiroAgentJSONV3 {
+		sandbox, _ := json.MarshalIndent(kiroSandboxDoc(run), "", "  ")
+		files = append(files, adapter.ProjectionFile{
+			RelPath: SandboxRel, Class: adapter.DestNativeHome, Content: append(sandbox, '\n'), FromContent: "adapter:kiro-sandbox",
+		})
+	}
+	// 2.x keeps the V2 writing. 3.x defaults to V3, so --v3 is unnecessary.
+	lp.Args = []string{"--agent", run.AgentID}
+	if lp.Env != nil {
+		delete(lp.Env, EnvHome)
+	}
 	return files, lp
 }
 
@@ -154,7 +162,7 @@ func kiroSOPBody(run *space.ResolvedAgentRun, sop []byte) []byte {
 	return adapter.WrapNamedAgentSOP(run, sop)
 }
 
-func kiroAgentDoc(run *space.ResolvedAgentRun, report compatibility.Report) ([]byte, []adapter.ProjectionFile) {
+func kiroAgentDoc(run *space.ResolvedAgentRun, report compatibility.Report, dialect string) ([]byte, []adapter.ProjectionFile) {
 	var extras []adapter.ProjectionFile
 	sopURI := "file://" + adapter.WorkspaceToken + "/" + SOPRel
 	// kiro-cli 2.20.1 silently drops agents that include V3-only fields
@@ -166,21 +174,27 @@ func kiroAgentDoc(run *space.ResolvedAgentRun, report compatibility.Report) ([]b
 		"name":           run.AgentID,
 		"description":    run.Description,
 		"welcomeMessage": run.Description,
-		"includeMcpJson": false,
+		"includeMcpJson": true,
 		"prompt":         sopURI,
-		"tools":          kiroTools(run, report),
-		"allowedTools":   kiroAllowedTools(run, report),
-		"toolsSettings":  kiroToolsSettings(run),
+		"tools":          kiroNativeTools(run, report),
 		"resources":      append([]string{sopURI}, kiroResources(run, report)...),
+	}
+	if dialect == adapter.DialectKiroAgentJSONV3 {
+		doc["permissions"] = map[string]any{"rules": kiroPermissionRules(run, report)}
+	} else {
+		// kiro-cli 2.20.1 silently drops agents that include V3-only fields
+		// `permissions` or `includePowers` (even false).
+		doc["allowedTools"] = kiroAllowedTools(run, report)
+		doc["toolsSettings"] = kiroToolsSettings(run)
 	}
 	servers, mcpFiles := kiroMCPServers(run, report)
 	extras = append(extras, mcpFiles...)
 	if len(servers) > 0 {
 		doc["mcpServers"] = servers
 	}
-	hooks, hookFiles := kiroHooks(run, report)
+	hooks, hookFiles := kiroHooks(run, report, dialect)
 	extras = append(extras, hookFiles...)
-	if len(hooks) > 0 {
+	if hooks != nil {
 		doc["hooks"] = hooks
 	}
 	b, err := json.MarshalIndent(doc, "", "  ")
@@ -190,18 +204,11 @@ func kiroAgentDoc(run *space.ResolvedAgentRun, report compatibility.Report) ([]b
 	return append(b, '\n'), extras
 }
 
-func kiroTools(run *space.ResolvedAgentRun, report compatibility.Report) []string {
-	var tools []string
-	if adapter.FSReadAllowed(run) {
-		tools = append(tools, "read")
-	}
-	if adapter.FSWriteAllowed(run) {
-		tools = append(tools, "write")
-	}
-	tools = append(tools, "shell")
-	if !adapter.NetworkDenied(run) {
-		tools = append(tools, "web")
-	}
+// kiroNativeTools keeps Kiro's own built-in tools. Agent scope is applied
+// through toolsSettings / permissions.rules, not by shrinking this list.
+// Declared MCP tools stay explicit so undeclared servers are not added.
+func kiroNativeTools(run *space.ResolvedAgentRun, report compatibility.Report) []string {
+	tools := []string{"@builtin"}
 	for _, sid := range adapter.IncludedMCPServerIDs(run, report) {
 		for _, tool := range run.MCPServers[sid].Tools {
 			tools = append(tools, "@"+sid+"/"+tool.Name)
@@ -248,10 +255,14 @@ func kiroAllowedTools(run *space.ResolvedAgentRun, report compatibility.Report) 
 	if run.Approvals != nil && run.Approvals.ShellExecute != nil {
 		shell = *run.Approvals.ShellExecute
 	}
-	if shell == "never" {
-		out = append(out, "shell", "read", "write")
-	} else {
+	if adapter.FSReadAllowed(run) {
 		out = append(out, "read")
+	}
+	if shell == "never" {
+		out = append(out, "shell")
+		if adapter.FSWriteAllowed(run) {
+			out = append(out, "write")
+		}
 	}
 	for _, sid := range adapter.IncludedMCPServerIDs(run, report) {
 		for _, tool := range run.MCPServers[sid].Tools {
@@ -280,6 +291,15 @@ func kiroToolsSettings(run *space.ResolvedAgentRun) map[string]any {
 		bash["allowedCommands"] = []string{}
 	}
 	out := map[string]any{"execute_bash": bash, "shell": bash}
+	if !adapter.FSReadAllowed(run) {
+		denyAll := map[string]any{"deniedPaths": []string{"**"}}
+		out["read"] = denyAll
+		out["glob"] = denyAll
+		out["grep"] = denyAll
+	}
+	if !adapter.FSWriteAllowed(run) {
+		out["write"] = map[string]any{"deniedPaths": []string{"**"}}
+	}
 	if adapter.NetworkDenied(run) {
 		out["web_fetch"] = map[string]any{"allowedUrls": []string{}, "deniedUrls": []string{".*"}}
 		out["web_search"] = map[string]any{"allowedUrls": []string{}, "deniedUrls": []string{".*"}}
@@ -315,7 +335,7 @@ func kiroMCPServers(run *space.ResolvedAgentRun, report compatibility.Report) (m
 	return servers, extras
 }
 
-func kiroHooks(run *space.ResolvedAgentRun, report compatibility.Report) (map[string]any, []adapter.ProjectionFile) {
+func kiroHooks(run *space.ResolvedAgentRun, report compatibility.Report, dialect string) (any, []adapter.ProjectionFile) {
 	if run.Hooks == nil {
 		return nil, nil
 	}
@@ -366,5 +386,87 @@ func kiroHooks(run *space.ResolvedAgentRun, report compatibility.Report) (map[st
 	if len(out) == 0 {
 		return nil, extras
 	}
+	if dialect == adapter.DialectKiroAgentJSONV3 {
+		return kiroV3Hooks(out), extras
+	}
 	return out, extras
+}
+
+func kiroV3Hooks(legacy map[string]any) []any {
+	order := []struct{ from, to string }{
+		{"agentSpawn", "SessionStart"},
+		{"preToolUse", "PreToolUse"},
+		{"postToolUse", "PostToolUse"},
+		{"stop", "Stop"},
+	}
+	var out []any
+	for _, item := range order {
+		raw, ok := legacy[item.from]
+		if !ok {
+			continue
+		}
+		entries, _ := raw.([]any)
+		for i, entry := range entries {
+			out = append(out, map[string]any{
+				"name":    item.to + "-" + fmt.Sprintf("%d", i),
+				"trigger": item.to,
+				"action":  entry,
+			})
+		}
+	}
+	return out
+}
+
+func kiroPermissionRules(run *space.ResolvedAgentRun, report compatibility.Report) []map[string]any {
+	var rules []map[string]any
+	add := func(capability, effect string, match []string) {
+		rule := map[string]any{"capability": capability, "effect": effect}
+		if len(match) > 0 {
+			rule["match"] = match
+		}
+		rules = append(rules, rule)
+	}
+	if adapter.FSReadAllowed(run) {
+		add("fs_read", "allow", nil)
+	} else {
+		add("fs_read", "deny", nil)
+	}
+	if adapter.FSWriteAllowed(run) {
+		add("fs_write", "allow", nil)
+	} else {
+		add("fs_write", "deny", nil)
+	}
+	switch adapter.ShellExecuteDeclared(run) {
+	case "never":
+		add("shell", "allow", nil)
+	default:
+		add("shell", "ask", nil)
+	}
+	if adapter.NetworkDenied(run) {
+		add("web_fetch", "deny", nil)
+		add("web_search", "deny", nil)
+		add("sandbox_network", "deny", []string{"*"})
+	} else {
+		add("web_fetch", "allow", nil)
+		add("web_search", "allow", nil)
+		add("sandbox_network", "allow", []string{"*"})
+	}
+	for _, sid := range adapter.IncludedMCPServerIDs(run, report) {
+		for _, tool := range run.MCPServers[sid].Tools {
+			add("mcp", "allow", []string{sid + "/" + tool.Name})
+		}
+	}
+	return rules
+}
+
+func kiroSandboxDoc(run *space.ResolvedAgentRun) map[string]any {
+	network := "DEFAULT_ALLOWED"
+	if adapter.NetworkDenied(run) {
+		network = "DEFAULT_BLOCKED"
+	}
+	return map[string]any{
+		"enabled":       true,
+		"networkAccess": network,
+		"fsMode":        "block",
+	}
 }

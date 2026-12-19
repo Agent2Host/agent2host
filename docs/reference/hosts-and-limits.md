@@ -4,7 +4,7 @@ This page defines the public alpha boundary: which native hosts are supported, h
 
 ## Supported hosts
 
-| Host | Agent2Host id | Executable | Verified version family |
+| Host | Agent2Host id | Executable | Historically verified family |
 | --- | --- | --- | --- |
 | Claude Code | `claude-code` | `claude` | `2.1.*` |
 | Kiro | `kiro` | `kiro-cli` | `2.20.*`, `2.21.*` |
@@ -12,7 +12,15 @@ This page defines the public alpha boundary: which native hosts are supported, h
 
 Agent2Host does not install, authenticate, or update these hosts. Install and sign in to at least one before running `a2h check` or `a2h run`.
 
-If your installed version is outside the verified family, the host may still start, but its native behavior may have changed. Read the result instead of assuming a newer version is either safe or broken.
+`check` and `run` inspect the installed Host itself: required launch flags, every registered writing that Host still accepts, and whether the generated config can be loaded. Agent2Host then selects one writing automatically. The user chooses the Agent and the Host; the user does not choose a config format. A version outside the historically verified family is a warning, not an automatic refusal. If no registered writing can express the Agent declaration, Agent2Host refuses to start.
+
+Registered writings in this source tree:
+
+| Host | Writings, newest first | Selected when |
+| --- | --- | --- |
+| Claude Code | `settings.json` | `--settings` and the other required launch flags are present |
+| Codex | permission profile, then legacy `sandbox_mode` | permission profile if `--ask-for-approval` exists; otherwise legacy `--sandbox` |
+| Kiro | V3 agent JSON + `sandbox.json`, then V2 agent JSON | V3 on CLI 3.x; V2 on CLI 2.x |
 
 ## Compatibility results
 
@@ -35,6 +43,12 @@ a2h run system-id/agent-id \
   --host codex \
   --require-strict-read
 ```
+
+## Native tools and Agent scope
+
+Claude Code, Kiro, and Codex keep their own native tools. Agent2Host does not shrink that tool set to a portable short list. The Agent declaration controls scope: filesystem, network, shell confirmation, and sandbox.
+
+Launch uses the host already installed and signed in on this machine. Agent2Host does not point Claude at a separate `CLAUDE_CONFIG_DIR`, Codex at a separate `CODEX_HOME`, or Kiro at a separate `KIRO_HOME`.
 
 ## Permission-mapping limitation
 

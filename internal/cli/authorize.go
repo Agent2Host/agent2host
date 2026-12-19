@@ -45,6 +45,10 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 	if err != nil {
 		return nil, ev.Report, err
 	}
+	if err := adapter.LoadCheck(ev.Probe, plans); err != nil {
+		ev.Report.Decision = "refused"
+		return nil, ev.Report, ErrExecuteRefused
+	}
 	auth, err := MintAuthorization(ev.Report, plans, acc, opts.Host)
 	if err != nil {
 		return nil, ev.Report, err

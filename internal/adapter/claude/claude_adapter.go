@@ -24,18 +24,15 @@ func (a *claudeCodeAdapter) DescribeAuth() adapter.AuthDescription {
 			Provider:            "anthropic",
 			NativeAuthNamespace: "claude-config-dir",
 		},
-		// Official: CLAUDE_CONFIG_DIR is the macOS Keychain identity space.
-		// A new per-run config dir is a new login. Do not copy Keychain or
-		// ~/.claude. Settings/MCP use official --settings / --mcp-config overlays.
-		Topology:    adapter.AuthTopologyBoundRoot,
-		Concurrency: adapter.AuthConcurrencyUnverified,
+		// Use the user's installed Claude login and ~/.claude settings.
+		// Do not redirect CLAUDE_CONFIG_DIR.
+		Topology:    adapter.AuthTopologyExternal,
+		Concurrency: adapter.AuthConcurrencySafe,
 	}
 }
 
 func (a *claudeCodeAdapter) BindForRun(adapter.AuthBindRequest) (adapter.AuthBindDirective, error) {
-	return adapter.AuthBindDirective{
-		Env: map[string]string{EnvConfig: adapter.AuthProfileToken},
-	}, nil
+	return adapter.AuthBindDirective{}, nil
 }
 
 func (a *claudeCodeAdapter) FinalizeRun(adapter.AuthFinalizeRequest) (adapter.AuthFinalizeDirective, error) {
@@ -66,10 +63,10 @@ func (a *claudeCodeAdapter) Project(run *space.ResolvedAgentRun, probe adapter.P
 	if run == nil {
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, adapter.ErrNilRun
 	}
-	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP("CLAUDE.md"), adapter.SkillDir(SkillsDirRel), adapter.DestAuthProfile)
+	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP("CLAUDE.md"), adapter.SkillDir(SkillsDirRel), adapter.DestProjection)
 	files = append(files, adapter.ProjectionFile{
 		RelPath:     AgentsDirRel + "/" + run.AgentID + ".md",
-		Class:       adapter.DestAuthProfile,
+		Class:       adapter.DestProjection,
 		Content:     adapter.AgentCard(run, false),
 		FromContent: run.AgentSpec,
 	})

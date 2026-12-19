@@ -31,10 +31,19 @@ func TestHostVersionVerified(t *testing.T) {
 	}
 }
 
+func capableProbe(host, version string) ProbeResult {
+	return ProbeResult{
+		HostID:       host,
+		Found:        true,
+		HostVersion:  version,
+		Capabilities: assumedCapabilities(host),
+	}
+}
+
 func TestApplyRunPolicyStrictReadRefuses(t *testing.T) {
 	report := ApplyRunPolicy(
 		compatibilityReportAllowed(),
-		ProbeResult{HostID: HostClaudeCode, Found: true, HostVersion: "2.1.0"},
+		capableProbe(HostClaudeCode, "2.1.0"),
 		HostClaudeCode,
 		ProjectionContext{},
 		RunPolicy{RequireStrictRead: true},
@@ -47,7 +56,7 @@ func TestApplyRunPolicyStrictReadRefuses(t *testing.T) {
 func TestApplyRunPolicyUnverifiedVersionCheckWarns(t *testing.T) {
 	report := ApplyRunPolicy(
 		compatibilityReportAllowed(),
-		ProbeResult{HostID: HostClaudeCode, Found: true, HostVersion: "9.9.9"},
+		capableProbe(HostClaudeCode, "9.9.9"),
 		HostClaudeCode,
 		ProjectionContext{},
 		RunPolicy{},
@@ -57,10 +66,32 @@ func TestApplyRunPolicyUnverifiedVersionCheckWarns(t *testing.T) {
 	}
 }
 
-func TestApplyRunPolicyUnverifiedVersionRunRefuses(t *testing.T) {
+func TestApplyRunPolicyUnverifiedVersionRunWarns(t *testing.T) {
 	report := ApplyRunPolicy(
 		compatibilityReportAllowed(),
-		ProbeResult{HostID: HostClaudeCode, Found: true, HostVersion: "9.9.9"},
+		capableProbe(HostClaudeCode, "9.9.9"),
+		HostClaudeCode,
+		ProjectionContext{},
+		RunPolicy{ForExecute: true},
+	)
+	if report.Decision != "allowed_with_warnings" {
+		t.Fatalf("decision %q", report.Decision)
+	}
+}
+
+func TestApplyRunPolicyMissingCapabilityRefuses(t *testing.T) {
+	report := ApplyRunPolicy(
+		compatibilityReportAllowed(),
+		ProbeResult{
+			HostID:      HostClaudeCode,
+			Found:       true,
+			HostVersion: "2.1.0",
+			Capabilities: CapabilitySnapshot{
+				Discovered: true,
+				Dialect:    DialectClaudeSettings,
+				Missing:    []string{"flag:--settings"},
+			},
+		},
 		HostClaudeCode,
 		ProjectionContext{},
 		RunPolicy{ForExecute: true},

@@ -185,6 +185,8 @@ Place such a binding on an Agent, MCP server, or hook as appropriate. The secret
 
 `working_directory` is the resolved work root. The only current network defaults are `allow` and `deny`. Shell approval values are `always`, `on_boundary`, and `never`. Sandbox modes are `read_only` and `workspace_write`.
 
+These fields set access scope. They do not replace the host's native tools with a second Agent-specific tool list.
+
 The host may not enforce every request in exactly the same way. Always run `check` and read its result.
 
 Filesystem `write` covers create, modify, append, truncate, rename, move, metadata changes, and delete within the declared scope. The current format has no finer portable write verbs. For the full behavior, defaults, examples, and host differences, read [Permissions and safety](../guides/permissions-and-safety.md).

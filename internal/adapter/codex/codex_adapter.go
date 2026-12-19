@@ -24,26 +24,17 @@ func (a *codexAdapter) DescribeAuth() adapter.AuthDescription {
 			Provider:            "openai",
 			NativeAuthNamespace: "codex-home",
 		},
-		Topology:    adapter.AuthTopologySeparated,
-		Concurrency: adapter.AuthConcurrencyUnverified,
-		Materials: []adapter.AuthMaterial{{
-			StoreRel: "auth.json",
-			BindRoot: adapter.AuthRootPrivate,
-			BindRel:  HomeDirRel + "/auth.json",
-			Lock:     true,
-		}},
+		Topology:    adapter.AuthTopologyExternal,
+		Concurrency: adapter.AuthConcurrencySafe,
 	}
 }
 
 func (a *codexAdapter) BindForRun(adapter.AuthBindRequest) (adapter.AuthBindDirective, error) {
-	return adapter.AuthBindDirective{
-		Copies: a.DescribeAuth().Materials,
-		Env:    map[string]string{EnvHome: adapter.PrivateToken + "/" + HomeDirRel},
-	}, nil
+	return adapter.AuthBindDirective{}, nil
 }
 
 func (a *codexAdapter) FinalizeRun(adapter.AuthFinalizeRequest) (adapter.AuthFinalizeDirective, error) {
-	return adapter.AuthFinalizeDirective{Copies: a.DescribeAuth().Materials}, nil
+	return adapter.AuthFinalizeDirective{}, nil
 }
 
 func (a *codexAdapter) Descriptor() adapter.Descriptor {
@@ -70,10 +61,10 @@ func (a *codexAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeR
 	if run == nil {
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, adapter.ErrNilRun
 	}
-	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP("AGENTS.md"), adapter.SkillDir(SkillsDirRel), adapter.DestHostPrivate)
+	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP("AGENTS.md"), adapter.SkillDir(SkillsDirRel), adapter.DestNativeHome)
 	files = adapter.BannerSOPFiles(files, "AGENTS.md", run)
 	lp := adapter.Launch(probe, "codex:AGENTS.md")
-	files, lp = projectCodex(run, report, files, lp)
+	files, lp = projectCodex(run, report, files, lp, probe.Capabilities.Dialect)
 	lp.Secrets = adapter.SecretRefs(run)
 	files = adapter.MarkExecutableFiles(files, run)
 	np := adapter.NativeProjectionPlan{HostID: adapter.HostCodex, Files: files}

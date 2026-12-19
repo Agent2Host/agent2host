@@ -15,8 +15,8 @@ func TestCommittedAuthTopologies(t *testing.T) {
 		copies   int
 		envKey   string
 	}{
-		{adapter.HostClaudeCode, adapter.AuthTopologyBoundRoot, 0, "CLAUDE_CONFIG_DIR"},
-		{adapter.HostCodex, adapter.AuthTopologySeparated, 1, "CODEX_HOME"},
+		{adapter.HostClaudeCode, adapter.AuthTopologyExternal, 0, ""},
+		{adapter.HostCodex, adapter.AuthTopologyExternal, 0, ""},
 		{adapter.HostKiro, adapter.AuthTopologyExternal, 0, ""},
 	}
 	for _, tc := range cases {
@@ -75,10 +75,10 @@ func TestCodexAuthDeclaresOpaqueAuthJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := a.HostState().DescribeAuth()
-	if len(d.Materials) != 1 || d.Materials[0].StoreRel != "auth.json" || !d.Materials[0].Lock {
-		t.Fatalf("%+v", d.Materials)
+	if len(d.Materials) != 0 {
+		t.Fatalf("Codex must use the user's existing login, got %+v", d.Materials)
 	}
-	if d.Concurrency != adapter.AuthConcurrencyUnverified {
-		t.Fatalf("dual-session refresh is unverified, got %s", d.Concurrency)
+	if d.Topology != adapter.AuthTopologyExternal {
+		t.Fatalf("topology %s", d.Topology)
 	}
 }

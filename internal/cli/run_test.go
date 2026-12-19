@@ -201,7 +201,7 @@ func TestCLIRunVerboseShowsDetailsAfterUnexpectedExit(t *testing.T) {
 	}
 }
 
-func TestCLIRunUnverifiedHostVersionHumanMessage(t *testing.T) {
+func TestCLIRunMissingHostCapabilitiesRefuses(t *testing.T) {
 	home, stub := registerOfficialRun(t, "dev-studio")
 	restore := cli.SetCheckHostsForTest(committed.New(
 		func(string) (string, error) { return stub, nil },
@@ -211,7 +211,7 @@ func TestCLIRunUnverifiedHostVersionHumanMessage(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := cli.Main([]string{"a2h", "--home", home, "run", "dev-studio/code-reviewer", "--host", "claude-code"}, &out, &errb)
 	if code != cli.ExitRefused {
-		t.Fatalf("unverified host version must refuse run, got %d stdout=%s stderr=%s", code, out.String(), errb.String())
+		t.Fatalf("host without launch capabilities must refuse run, got %d stdout=%s stderr=%s", code, out.String(), errb.String())
 	}
 	if !strings.Contains(errb.String(), "Not started. This Host cannot meet this Agent's requirements.") {
 		t.Fatalf("human refuse message missing: stdout=%q stderr=%q", out.String(), errb.String())
@@ -222,19 +222,25 @@ func TestCLIRunUnverifiedHostVersionHumanMessage(t *testing.T) {
 	assertNoRunDirs(t, home)
 }
 
-func TestCLIRunUnverifiedHostVersionRefuses(t *testing.T) {
+func TestCLIRunUnknownVersionWithCapabilitiesWarns(t *testing.T) {
 	home, stub := registerOfficialRun(t, "dev-studio")
+	capable := filepath.Join(t.TempDir(), "claude")
+	script := "#!/bin/sh\nif [ \"$1\" = \"--help\" ] || [ \"$1\" = \"--help-all\" ]; then\n  echo '--agent --settings --setting-sources --add-dir --allowedTools --disallowedTools --mcp-config --strict-mcp-config'\n  exit 0\nfi\nexec " + stub + " \"$@\"\n"
+	if err := os.WriteFile(capable, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	restore := cli.SetCheckHostsForTest(committed.New(
-		func(string) (string, error) { return stub, nil },
-		func(string) (string, error) { return "9.9.9-unverified", nil },
+		func(string) (string, error) { return capable, nil },
+		func(string) (string, error) { return "9.9.9", nil },
 	))
 	defer restore()
+	t.Setenv("A2H_TEST_TOKEN", "token-value-must-not-be-recorded")
+	t.Setenv("A2H_TEST_HOOK_TOKEN", "audit-value-must-not-be-recorded")
 	var out, errb bytes.Buffer
 	code := cli.Main([]string{"a2h", "--home", home, "--json", "--accept-warnings", "run", "dev-studio/code-reviewer", "--host", "claude-code"}, &out, &errb)
-	if code != cli.ExitRefused {
-		t.Fatalf("unverified host version must refuse run, got %d stdout=%s stderr=%s", code, out.String(), errb.String())
+	if code != 0 {
+		t.Fatalf("unknown version with required capabilities must be allowed with warnings, got %d stdout=%s stderr=%s", code, out.String(), errb.String())
 	}
-	assertNoRunDirs(t, home)
 }
 
 func TestCLIRunRefusedNoLaunch(t *testing.T) {

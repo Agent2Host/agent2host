@@ -5,7 +5,8 @@
  *
  * Encodes CMP-EVAL-REASON-INSTANCE (result → reason_code).
  * Refuses code → class if/then (CMP-EVAL-REASON-AXIS).
- * Validates published Report schema, fixture packs, and the fixture index.
+ * Assertion 1: rules[].rule_id = body CMP-* definitions.
+ * Assertion 2: evaluate_branches = inventory; coverage claims resolve.
  */
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -14,6 +15,9 @@ import Ajv2020 from "ajv/dist/2020.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const schemaPath = join(here, "..", "report.schema.json");
+const specDir = join(here, "../../../..");
+const modelPath = join(specDir, "compatibility-model.md");
+const contractPath = join(specDir, "compatibility-contract.md");
 const statusPath = join(here, "status.json");
 
 function loadJson(path) {
@@ -32,6 +36,59 @@ function fail(msg) {
   process.exitCode = 1;
 }
 
+function sortedEq(a, b) {
+  return JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+}
+
+function extractSection49(md) {
+  const start = md.indexOf("V0 closed vocabulary");
+  const end = md.indexOf("There is no `sandbox_looser`");
+  if (start < 0 || end < 0 || end <= start) {
+    throw new Error("compatibility-model.md §4.9 vocabulary table not found");
+  }
+  return [...md.slice(start, end).matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
+}
+
+function extractInventory(md) {
+  const start = md.indexOf("## 3. `reason_code` coverage inventory");
+  if (start < 0) throw new Error("compatibility-contract.md §3 not found");
+  const rest = md.slice(start);
+  const next = rest.indexOf("\n## ", 1);
+  const section = next < 0 ? rest : rest.slice(0, next);
+  const rows = [];
+  for (const line of section.split("\n")) {
+    if (!line.startsWith("| `br.")) continue;
+    const cells = line.split("|").map((s) => s.trim());
+    rows.push({
+      branch_id: cells[1].replace(/^`|`$/g, ""),
+      requirement_result: cells[4].replace(/^`|`$/g, ""),
+      reason_code: cells[5].replace(/^`|`$/g, ""),
+      rule_id: cells[7].replace(/\*\*/g, "").trim(),
+    });
+  }
+  return rows;
+}
+
+function extractBodyCmpIds(md) {
+  const ids = new Set();
+  // Gate names in §0
+  for (const m of md.matchAll(/\*\*(CMP-[A-Z0-9-]+)\*\*/g)) ids.add(m[1]);
+  // Definition table rows: | **CMP-…** |
+  for (const m of md.matchAll(/\| \*\*(CMP-[A-Z0-9-]+)\*\* \|/g)) ids.add(m[1]);
+  return [...ids];
+}
+
+function extractGoldenFromModel(md) {
+  const heading = md.indexOf("## 2. Minimal report shape");
+  const fence = md.indexOf("```json", heading);
+  if (heading < 0 || fence < 0) {
+    throw new Error("compatibility-model.md §2 golden fence not found");
+  }
+  const bodyStart = fence + "```json\n".length;
+  const bodyEnd = md.indexOf("\n```", bodyStart);
+  return JSON.parse(md.slice(bodyStart, bodyEnd));
+}
+
 function pointerGet(doc, pointer) {
   if (!pointer || pointer[0] !== "/") throw new Error(`bad pointer ${pointer}`);
   const parts = pointer
@@ -48,16 +105,40 @@ function pointerGet(doc, pointer) {
 
 const schema = loadJson(schemaPath);
 const schemaText = readFileSync(schemaPath, "utf8");
+const hasContractDocs = existsSync(modelPath) && existsSync(contractPath);
+const modelMd = hasContractDocs ? readFileSync(modelPath, "utf8") : "";
+const contractMd = hasContractDocs ? readFileSync(contractPath, "utf8") : "";
+const inventory = hasContractDocs ? extractInventory(contractMd) : [];
+
 const enumCodes = schema.$defs?.reason_code?.enum;
 if (!Array.isArray(enumCodes)) {
   fail("schema $defs.reason_code.enum missing");
+} else if (hasContractDocs) {
+  const vocab49 = extractSection49(modelMd);
+  const inventoryCodes = [...new Set(inventory.map((r) => r.reason_code))];
+  if (!sortedEq(enumCodes, vocab49) || !sortedEq(enumCodes, inventoryCodes)) {
+    fail(
+      `reason_code triple inequality\n  schema=${JSON.stringify([...enumCodes].sort())}\n  §4.9=${JSON.stringify([...vocab49].sort())}\n  inventory=${JSON.stringify([...inventoryCodes].sort())}`,
+    );
+  } else {
+    console.log(`ok   reason_code enum equals §4.9 equals inventory (${enumCodes.length})`);
+  }
 } else {
-  console.log(`ok   reason_code enum present (${enumCodes.length})`);
+  console.log(`ok   reason_code enum present (${enumCodes.length}; no contract markdown)`);
 }
 
 const goldenPath = join(here, "valid", "golden-report.json");
-loadJson(goldenPath);
-console.log("ok   golden fixture present");
+const goldenFile = loadJson(goldenPath);
+if (hasContractDocs) {
+  const goldenSpec = extractGoldenFromModel(modelMd);
+  if (JSON.stringify(goldenFile) !== JSON.stringify(goldenSpec)) {
+    fail("valid/golden-report.json ≠ compatibility-model.md §2 golden");
+  } else {
+    console.log("ok   golden fixture equals §2 example");
+  }
+} else {
+  console.log("ok   golden fixture present (no compatibility-model.md)");
+}
 
 if (schemaText.includes("branch_id")) {
   fail("schema must not mention branch_id (CMP-ID-BRANCH scope)");
@@ -126,8 +207,46 @@ if (!existsSync(statusPath)) {
   const ruleIds = status.rules.map((r) => r.rule_id);
   const ebIds = status.evaluate_branches.map((r) => r.branch_id);
   if (new Set(ebIds).size !== ebIds.length) fail("evaluate_branches branch_id not unique");
-  if (new Set(ruleIds).size !== ruleIds.length) fail("status.json rule_id not unique");
-  console.log(`ok   status.json rules=${ruleIds.length} evaluate_branches=${ebIds.length}`);
+  if (hasContractDocs) {
+    const bodyIds = extractBodyCmpIds(contractMd);
+    if (!sortedEq(bodyIds, ruleIds)) {
+      fail(
+        `Assertion 1: body CMP-* ≠ rules[]\n  body=${JSON.stringify([...bodyIds].sort())}\n  rules=${JSON.stringify([...ruleIds].sort())}`,
+      );
+    } else {
+      console.log(`ok   Assertion 1 rules[] equals body CMP-* (${ruleIds.length})`);
+    }
+
+    const invIds = inventory.map((r) => r.branch_id);
+    if (!sortedEq(invIds, ebIds)) {
+      fail(
+        `Assertion 2: inventory ≠ evaluate_branches\n  inv=${invIds.length} eb=${ebIds.length}`,
+      );
+    } else {
+      console.log(`ok   Assertion 2 evaluate_branches equals inventory (${ebIds.length})`);
+    }
+
+    const invById = Object.fromEntries(inventory.map((r) => [r.branch_id, r]));
+    for (const row of status.evaluate_branches) {
+      const inv = invById[row.branch_id];
+      if (!inv) {
+        fail(`Assertion 2: ${row.branch_id} missing from contract §3`);
+        continue;
+      }
+      if (
+        row.rule_id !== inv.rule_id ||
+        row.requirement_result !== inv.requirement_result ||
+        row.reason_code !== inv.reason_code
+      ) {
+        fail(
+          `Assertion 2: ${row.branch_id} index row ≠ contract §3 (rule/result/code)`,
+        );
+      }
+    }
+    console.log("ok   Assertion 2 index rows equal contract §3 (rule_id/result/code)");
+  } else {
+    console.log(`ok   status.json rules=${ruleIds.length} evaluate_branches=${ebIds.length} (no contract markdown)`);
+  }
 
   function summarizeItems(items) {
     const s = {
@@ -336,6 +455,10 @@ if (!existsSync(statusPath)) {
     const claims = side.covered_branches || [];
     const locators = new Set();
     for (const c of claims) {
+      if (hasContractDocs && !invById[c.branch_id]) {
+        fail(`evaluate/${name}: sidecar claim ${c.branch_id} not in contract inventory`);
+        failed++;
+      }
       if (locators.has(c.item_locator)) {
         fail(`evaluate/${name}: duplicate item_locator ${c.item_locator}`);
         failed++;

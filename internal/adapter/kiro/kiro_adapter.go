@@ -51,7 +51,7 @@ func (a *kiroAdapter) Assess(run *space.ResolvedAgentRun, probe adapter.ProbeRes
 		return compatibility.Assessment{}, adapter.ControlIntent{}, adapter.ErrNilRun
 	}
 	intent := kiroIntent(run, probe)
-	assess := adapter.Assess(run, probe, kiroProFile(), intent, kiroSecurityPolicy)
+	assess := adapter.Assess(run, probe, kiroProFile(probe), intent, kiroSecurityPolicy)
 	assess = kiroAssessSOP(assess, probe)
 	return assess, intent, nil
 }
@@ -63,15 +63,15 @@ func (a *kiroAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeRe
 	if run == nil {
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, adapter.ErrNilRun
 	}
-	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP(SOPRel), adapter.SkillDir(SkillsDirRel), adapter.DestProjection)
+	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP(SOPRel), adapter.SkillDir(SkillsDirRel), adapter.DestNativeHome)
 	files = append(files, adapter.ProjectionFile{
 		RelPath:     AgentsDirRel + "/" + run.AgentID + ".json",
-		Class:       adapter.DestProjection,
+		Class:       adapter.DestNativeHome,
 		Content:     kiroAgentJSON(run),
 		FromContent: run.SOP,
 	})
 	lp := adapter.Launch(probe, "kiro:--agent")
-	files, lp = projectKiro(run, report, files, lp)
+	files, lp = projectKiro(run, report, files, lp, probe.Capabilities.Dialect)
 	lp.Secrets = kiroSecretRefs(run)
 	files = adapter.MarkExecutableFiles(files, run)
 	np := adapter.NativeProjectionPlan{HostID: adapter.HostKiro, Files: files}
@@ -92,7 +92,11 @@ func kiroSecretRefs(run *space.ResolvedAgentRun) []adapter.SecretRef {
 	return refs
 }
 
-func kiroProFile() adapter.Profile {
+func kiroProFile(probe adapter.ProbeResult) adapter.Profile {
+	sandboxSupport, sandboxEnforce := "unsupported", "none"
+	if probe.Capabilities.Dialect == adapter.DialectKiroAgentJSONV3 {
+		sandboxSupport, sandboxEnforce = "mapped", "host_enforced"
+	}
 	return adapter.Profile{
 		ActivationMode: "primary_native",
 		SOPSupport:     "mapped", SkillSupport: "mapped", ContextSupport: "mapped",
@@ -100,8 +104,8 @@ func kiroProFile() adapter.Profile {
 		IsolationScope: "agent", IsolationEnforce: "host_enforced",
 		MCPToolIsolationEnforce: "host_enforced",
 		ApprovalGate:            "equal", ApprovalEnforce: "host_enforced",
-		// Local Kiro CLI has no OS sandbox (plan §5.3). Evaluate refuses when sandbox.required.
-		SandboxSupport: "unsupported", SandboxEnforce: "none",
+		// CLI 2.x has no OS sandbox. V3 local sessions can enforce sandbox.json.
+		SandboxSupport: sandboxSupport, SandboxEnforce: sandboxEnforce,
 		OutputSchemaSupport: "mapped", OutputValEnforce: "none",
 	}
 }

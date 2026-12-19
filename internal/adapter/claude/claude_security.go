@@ -5,7 +5,7 @@ import (
 	"github.com/agent2host/agent2host/internal/space"
 )
 
-// SessionNetwork reports the generated Claude settings/tools list.
+// SessionNetwork reports the generated Claude settings network rules.
 // Official model: permissions allow/deny/ask
 // (https://code.claude.com/docs/en/permissions).
 // Allow adds WebFetch/WebSearch (usable without a further ask).

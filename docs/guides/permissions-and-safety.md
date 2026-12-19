@@ -2,6 +2,8 @@
 
 Agent2Host lets an Agent System state what an Agent may do, when an authorized shell command must be confirmed, and whether a technical sandbox is mandatory. You write one portable declaration; the selected adapter translates it into that host's native controls.
 
+The host keeps its own native tools. Agent2Host does not give the Agent a second, shorter tool list. The Agent declaration controls scope: which files may be read or written, whether network is allowed, when shell commands must be confirmed, and whether a sandbox is required.
+
 ## Three controls, three questions
 
 Do not collapse these objects into one idea:
@@ -250,6 +252,6 @@ Mature hosts expose similar ideas with different configuration languages:
 
 Agent2Host follows the same separation of authorization, confirmation, and technical boundaries, but you **do not** copy those native JSON or TOML fields into an Agent System. Use Agent2Host's portable fields; the adapter generates host configuration for the current run.
 
-The public alpha is verified against Claude Code `2.1.*`, Kiro `2.20.*` and `2.21.*`, and Codex `0.149.*`. Kiro's latest documentation may describe fields newer than the verified Kiro families, so it is design context—not a promise that the current adapter emits every latest field.
+The public alpha was historically verified against Claude Code `2.1.*`, Kiro `2.20.*` and `2.21.*`, and Codex `0.149.*`. Launch admission now depends on capabilities discovered from the installed Host. Kiro's latest documentation may describe fields newer than the adapter emits, so it is design context—not a promise that the current adapter emits every latest field.
 
 Read [Supported hosts and limitations](../reference/hosts-and-limits.md) for the current guarantees and known gaps.

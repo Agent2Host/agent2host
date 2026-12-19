@@ -5,10 +5,9 @@ import (
 	"github.com/agent2host/agent2host/internal/space"
 )
 
-// SessionNetwork reports the generated Kiro V2 agent tools list.
-// Official tag: "web" (https://kiro.dev/docs/custom-agents/configuration-reference/).
-// Allowed network adds "web" (usable). Denied network only drops "web" and
-// adds curl/wget deny patterns; other shell/MCP exits are not proven closed.
+// SessionNetwork reports the generated Kiro network scope.
+// Native web tools stay available. Denied network blocks web_fetch/web_search
+// URLs and adds curl/wget deny patterns; other shell/MCP exits are not proven closed.
 func SessionNetwork(run *space.ResolvedAgentRun) adapter.SessionEffect {
 	if !adapter.NetworkDenied(run) {
 		return adapter.EffectSilent

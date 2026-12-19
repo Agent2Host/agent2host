@@ -194,7 +194,7 @@ func restoreRunBaselines(p Prepared, base string) error {
 		}
 		destRoot, err := rootFor(p, class)
 		if err != nil {
-			if class == adapter.DestAuthProfile {
+			if class == adapter.DestAuthProfile || class == adapter.DestNativeHome {
 				return nil
 			}
 			return err

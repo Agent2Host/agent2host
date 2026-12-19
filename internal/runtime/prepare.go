@@ -34,6 +34,9 @@ type Prepared struct {
 	Private     string
 	WorkingDir  string
 	AuthProfile string // stable Auth Profile dir; set at Execute from adapter declaration
+	HostID      string
+	NativeHome  string
+	nativeFiles []nativeHomeBackup
 	Recover     RecoverReport
 }
 

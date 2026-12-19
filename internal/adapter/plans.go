@@ -22,6 +22,9 @@ const (
 	// DestAuthProfile is the stable Auth Profile directory for this Host identity.
 	DestAuthProfile DestinationClass = "auth_profile"
 	DestWorkingDir  DestinationClass = "approved_working_directory"
+	// DestNativeHome is the user's existing Host home (~/.claude, ~/.codex, ~/.kiro).
+	// Runtime writes session files there and restores the previous contents after the run.
+	DestNativeHome DestinationClass = "native_home"
 )
 
 // ProjectionContext is the Runtime-supplied mapping environment.
@@ -76,7 +79,7 @@ func HostEnvInterpolation(name string) string {
 // is model-readable and must keep placeholders or ${NAME} slots only.
 func SecretOverlayAllowed(class DestinationClass) bool {
 	switch class {
-	case DestHostPrivate, DestHostAuth, DestAuthProfile:
+	case DestHostPrivate, DestHostAuth, DestAuthProfile, DestNativeHome:
 		return true
 	default:
 		return false

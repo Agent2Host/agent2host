@@ -11,25 +11,22 @@ import (
 	"github.com/agent2host/agent2host/internal/space"
 )
 
-// Claude Adapter dictionary (not Source). Isolation roots:
+// Claude Adapter dictionary (not Source). Launch the user's installed Claude
+// with its own ~/.claude settings and login. Session files live in the run
+// workspace and are loaded through --add-dir:
 //
-//	$A2H_AUTH_PROFILE/          == CLAUDE_CONFIG_DIR (stable Auth Profile)
-//	  agents/<id>.md
-//	  skills/<id>/SKILL.md
-//	  Host-owned login (Keychain keyed to this dir; or Host-written files)
+//	$A2H_WORKSPACE/.claude/agents/<id>.md
+//	$A2H_WORKSPACE/.claude/skills/<id>/SKILL.md
+//	$A2H_WORKSPACE/CLAUDE.md
 //
 //	$A2H_PRIVATE/host-config/   official overlays only
 //	  settings.json / mcp.json       (--settings, --mcp-config)
-//
-// SOP (CLAUDE.md) and Context files stay under the workspace root and are
-// reached via --add-dir. Do not emit project-scoped .claude/agents or
-// .claude/skills. Do not write ~/.claude or copy Keychain.
 const (
 	HomeDirRel   = "host-config"
 	SettingsRel  = HomeDirRel + "/settings.json"
 	MCPRel       = HomeDirRel + "/mcp.json"
-	AgentsDirRel = "agents"
-	SkillsDirRel = "skills"
+	AgentsDirRel = ".claude/agents"
+	SkillsDirRel = ".claude/skills"
 	EnvConfig    = "CLAUDE_CONFIG_DIR"
 )
 
@@ -42,7 +39,6 @@ func claudeIntent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapte
 		{Kind: adapter.ControlSandbox, Via: adapter.ViaProjectionFile, Rel: SettingsRel, Derivation: "claude: settings.json sandbox.enabled"},
 		{Kind: adapter.ControlPermissions, Via: adapter.ViaProjectionFile, Rel: SettingsRel, Derivation: "claude: settings.json permissions deny/ask/allow"},
 		{Kind: adapter.ControlApprovals, Via: adapter.ViaProjectionFile, Rel: SettingsRel, Derivation: "claude: settings.json permissions ask/deny"},
-		{Kind: adapter.ControlIsolation, Via: adapter.ViaNamedConfig, Rel: EnvConfig, Derivation: "claude: CLAUDE_CONFIG_DIR $A2H_AUTH_PROFILE"},
 	}
 	adapter.AppendEnvironmentSecrets(&c, run)
 	for _, sid := range adapter.SortedMCPServerIDs(run) {
@@ -74,11 +70,12 @@ func claudeIntent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapte
 func projectClaude(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
 	settings, mcpJSON, extra := claudeHostFiles(run, report, pctx)
 	files = append(files, extra...)
-	// Replace the sole agent card (under host-config/agents/) with tools allowlist.
+	// Replace the sole agent card. Omit a tools list so Claude keeps its
+	// native tools; Agent scope stays in settings.json permission rules.
 	prefix := AgentsDirRel + "/"
 	for i, f := range files {
 		if strings.HasPrefix(f.RelPath, prefix) && strings.HasSuffix(f.RelPath, ".md") {
-			files[i].Content = claudeAgentCard(run, report)
+			files[i].Content = claudeAgentCard(run)
 			break
 		}
 	}
@@ -98,11 +95,7 @@ func projectClaude(run *space.ResolvedAgentRun, report compatibility.Report, fil
 	args := []string{
 		"--agent", run.AgentID,
 		"--settings", settingsPath,
-		"--setting-sources", "user",
 		"--add-dir", adapter.WorkspaceToken,
-	}
-	if tools := claudeAgentTools(run, report); len(tools) > 0 {
-		args = append(args, "--allowedTools", strings.Join(tools, ","))
 	}
 	if denied := claudeDisallowedTools(run); denied != "" {
 		args = append(args, "--disallowedTools", denied)
@@ -111,10 +104,6 @@ func projectClaude(run *space.ResolvedAgentRun, report compatibility.Report, fil
 		args = append(args, "--strict-mcp-config", "--mcp-config", overlayDir+"/mcp.json")
 	}
 	lp.Args = args
-	if lp.Env == nil {
-		lp.Env = map[string]string{}
-	}
-	lp.Env[EnvConfig] = adapter.AuthProfileToken
 	return files, lp
 }
 
@@ -124,6 +113,14 @@ func claudeHostFiles(run *space.ResolvedAgentRun, report compatibility.Report, p
 		"enabled":                  true,
 		"failIfUnavailable":        true,
 		"allowUnsandboxedCommands": false,
+	}
+	// Network deny must close the sandbox egress, not only the built-in web tools.
+	// Allow leaves sandbox.network unset so Claude's permission mode can admit hosts.
+	if adapter.NetworkDenied(run) {
+		sandbox["network"] = map[string]any{
+			"strictAllowlist": true,
+			"allowedDomains":  []string{},
+		}
 	}
 	// Claude Code default autoAllowBashIfSandboxed=true skips bare ask:["Bash"]
 	// for sandboxed commands (sandbox substitutes for the whole-tool prompt).
@@ -216,6 +213,8 @@ func claudePermissionRules(run *space.ResolvedAgentRun, report compatibility.Rep
 			"WebFetch", "WebSearch",
 			"Bash(curl *)", "Bash(wget *)", "Bash(nc *)", "Bash(ncat *)",
 		)
+	} else {
+		allow = append(allow, "WebFetch", "WebSearch")
 	}
 	switch claudeShellApproval(run) {
 	case "always", "on_boundary":
@@ -255,19 +254,13 @@ func claudeDisallowedTools(run *space.ResolvedAgentRun) string {
 	return "WebFetch,WebSearch"
 }
 
-func claudeAgentCard(run *space.ResolvedAgentRun, report compatibility.Report) []byte {
+func claudeAgentCard(run *space.ResolvedAgentRun) []byte {
 	var b strings.Builder
 	b.WriteString("---\nname: ")
 	b.WriteString(adapter.YAMLScalar(run.AgentID))
 	b.WriteString("\ndescription: ")
 	b.WriteString(adapter.YAMLScalar(run.Description))
-	b.WriteString("\ntools:\n")
-	for _, t := range claudeAgentTools(run, report) {
-		b.WriteString("  - ")
-		b.WriteString(adapter.YAMLScalar(t))
-		b.WriteByte('\n')
-	}
-	b.WriteString("---\n\n# ")
+	b.WriteString("\n---\n\n# ")
 	b.WriteString(adapter.DisplayName(run))
 	b.WriteByte('\n')
 	if body := adapter.CopyContent(run, run.SOP); len(body) > 0 {
@@ -282,27 +275,6 @@ func claudeAgentCard(run *space.ResolvedAgentRun, report compatibility.Report) [
 		b.WriteByte('\n')
 	}
 	return []byte(b.String())
-}
-
-func claudeAgentTools(run *space.ResolvedAgentRun, report compatibility.Report) []string {
-	// Built-ins the Agent may need; omit FS tools outside declared scope;
-	// network tools omitted when Source denies.
-	tools := []string{"Bash", "Skill"}
-	if adapter.FSReadAllowed(run) {
-		tools = append(tools, "Read", "Glob", "Grep")
-	}
-	if adapter.FSWriteAllowed(run) {
-		tools = append(tools, "Write", "Edit")
-	}
-	if !adapter.NetworkDenied(run) {
-		tools = append(tools, "WebFetch", "WebSearch")
-	}
-	for _, sid := range adapter.IncludedMCPServerIDs(run, report) {
-		for _, tool := range run.MCPServers[sid].Tools {
-			tools = append(tools, "mcp__"+sid+"__"+tool.Name)
-		}
-	}
-	return tools
 }
 
 func claudeHooks(run *space.ResolvedAgentRun, report compatibility.Report) (map[string]any, []adapter.ProjectionFile) {

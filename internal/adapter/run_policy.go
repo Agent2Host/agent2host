@@ -9,7 +9,8 @@ type RunPolicy struct {
 	// RequireStrictRead treats workspace read-boundary enforcement as hard.
 	// No committed Host satisfies this today (partial Claude mitigation ≠ strict).
 	RequireStrictRead bool
-	// ForExecute is true on the run path (version mismatch refuses); false on check (warn).
+	// ForExecute is true on the run path. Capability failure refuses on both
+	// check and run. Version outside the historically verified family warns.
 	ForExecute bool
 }
 
@@ -19,11 +20,13 @@ func ApplyRunPolicy(report compatibility.Report, probe ProbeResult, hostID strin
 		report.Decision = "refused"
 		return report
 	}
-	if probe.Found && probe.HostVersion != "" && probe.HostVersion != "unknown" {
-		if !HostVersionVerified(hostID, probe.HostVersion) {
-			if policy.ForExecute {
-				report.Decision = "refused"
-			} else if report.Decision == "allowed" {
+	if probe.Found {
+		if !probe.Capabilities.Satisfied() {
+			report.Decision = "refused"
+			return report
+		}
+		if probe.HostVersion != "" && probe.HostVersion != "unknown" && !HostVersionVerified(hostID, probe.HostVersion) {
+			if report.Decision == "allowed" {
 				report.Decision = "allowed_with_warnings"
 			}
 		}

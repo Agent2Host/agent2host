@@ -103,6 +103,10 @@ func RunPipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun, pctx
 	if err != nil {
 		return out, err
 	}
+	if err := LoadCheck(ev.Probe, plans); err != nil {
+		out.Report.Decision = "refused"
+		return out, nil
+	}
 	out.Plans = &plans
 	return out, nil
 }

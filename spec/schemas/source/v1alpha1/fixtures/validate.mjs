@@ -6,6 +6,7 @@
  * - semantic-reject: Schema-valid instances that register must still fail
  *
  * Does not apply JSON Schema default (SRC-SEC-OMIT / SRC-DEFAULT-* are semantic).
+ * Go implementation evidence is docs/verification/implementation-conformance.md (do not rewrite status.json).
  */
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -389,6 +390,20 @@ if (existsSync(invalidTrees)) {
   }
 }
 
+function extractDefinedRuleIds(markdown) {
+  const body = markdown.split("## 13. Tracking matrix")[0];
+  const ids = new Set();
+  for (const m of body.matchAll(/^\| \*\*(SRC-[A-Z0-9-]+)\*\* \|/gm)) ids.add(m[1]);
+  for (const m of body.matchAll(/^\*\*(SRC-[A-Z0-9-]+)\./gm)) ids.add(m[1]);
+  return ids;
+}
+
+function extractSection13RuleIds(markdown) {
+  const sec13 = markdown.split("## 13. Tracking matrix")[1]?.split("## 14.")[0] ?? "";
+  return [...sec13.matchAll(/^\| (SRC-[A-Z0-9-]+) \|/gm)].map((m) => m[1]);
+}
+
+const contractPath = join(here, "../../../../source-contract.md");
 const statusPath = join(here, "status.json");
 if (!existsSync(statusPath)) {
   console.error("FAIL missing status.json (complete SRC-* index)");
@@ -416,12 +431,47 @@ if (!existsSync(statusPath)) {
     console.error(`FAIL Missing = ${counts.missing} (Freeze/RC requires 0)`);
     failed++;
   }
-  if (sum !== indexed.size) {
-    console.error(`FAIL status.json count mismatch: indexed=${indexed.size} sum=${sum}`);
-    failed++;
+  if (existsSync(contractPath)) {
+    const contractMd = readFileSync(contractPath, "utf8");
+    const defined = extractDefinedRuleIds(contractMd);
+    const section13Rows = extractSection13RuleIds(contractMd);
+    const trackingGaps = [...defined].filter((id) => !indexed.has(id)).sort();
+    const stale = [...indexed].filter((id) => !defined.has(id)).sort();
+    if (trackingGaps.length) {
+      console.error(`FAIL tracking gap (body SRC-* missing from status.json): ${trackingGaps.join(", ")}`);
+      failed++;
+    }
+    if (stale.length) {
+      console.error(`FAIL stale rule_id in status.json (not defined in §§0–12): ${stale.join(", ")}`);
+      failed++;
+    }
+    if (sum !== defined.size || indexed.size !== defined.size) {
+      console.error(
+        `FAIL completeness formula: indexed=${indexed.size} defined=${defined.size} sum=${sum}`,
+      );
+      failed++;
+    }
+    const mdSet = new Set(section13Rows);
+    const markdownOnly = [...mdSet].filter((id) => !indexed.has(id)).sort();
+    if (markdownOnly.length) {
+      console.error(`FAIL §13 markdown rule_id not in status.json: ${markdownOnly.join(", ")}`);
+      failed++;
+    }
+    const needMd = status.rules.filter((r) => r.in_markdown_table && !mdSet.has(r.rule_id));
+    if (needMd.length) {
+      console.error(
+        `FAIL in_markdown_table rules missing from §13 table: ${needMd.map((r) => r.rule_id).join(", ")}`,
+      );
+      failed++;
+    }
+    if (!trackingGaps.length && !stale.length && counts.missing === 0 && sum === defined.size) {
+      console.log(
+        `ok   completeness defined=${defined.size} executed=${counts.executed} catalog_only=${counts.catalog_only} excluded=${counts.excluded} missing=0 not_applicable=${counts.not_applicable}`,
+      );
+    }
   } else {
     console.log(
-      `ok   status.json index=${indexed.size} executed=${counts.executed} catalog_only=${counts.catalog_only} excluded=${counts.excluded} missing=${counts.missing} not_applicable=${counts.not_applicable}`,
+      `ok   completeness status.json only (no source-contract.md) indexed=${indexed.size} executed=${counts.executed} catalog_only=${counts.catalog_only} excluded=${counts.excluded} missing=${counts.missing} not_applicable=${counts.not_applicable}`,
     );
   }
   for (const r of status.rules) {

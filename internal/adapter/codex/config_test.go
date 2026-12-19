@@ -22,7 +22,6 @@ func testRun() *space.ResolvedAgentRun {
 
 func TestCheckCodexProjectedConfigRejectsLegacySandbox(t *testing.T) {
 	body := []byte(`
-features.apps = false
 default_permissions = "a2h"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
@@ -45,7 +44,7 @@ enabled = false
 
 func TestCheckCodexProjectedConfigAcceptsProfile(t *testing.T) {
 	run := testRun()
-	body, _ := codexConfigTOML(run, compatibility.Report{}, "# sop\n")
+	body, _ := codexConfigTOML(run, compatibility.Report{}, "# sop\n", "")
 	if err := checkCodexProjectedConfig(run, body); err != nil {
 		t.Fatal(err)
 	}

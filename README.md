@@ -1,8 +1,8 @@
 # Agent2Host
 
-You already use Claude Code, Kiro, or Codex — or you are about to. You want one agent (who it is, how it works, which tools it may use, what it must not do, where it works) that you can open in any of those hosts without rewriting the setup each time.
+You already use Claude Code, Kiro, or Codex — or you are about to. You want one agent (who it is, how it works, what it must not do, where it works) that you can open in any of those hosts without rewriting the setup each time. The host keeps its own tools. The Agent declares access scope.
 
-Agent2Host does that. You write the agent as a folder, register a snapshot on this machine, check that the host you picked can honor the rules, then Agent2Host starts **that host's own process**.
+Agent2Host does that. You write the agent as a folder, register a snapshot on this machine, check that the host you picked can honor the rules, then Agent2Host starts **that host's own process** with the login and settings already on this machine.
 
 It is not a new chat app and not a new model. It does not install Claude Code, Kiro, or Codex, and it does not sign you in. If you only want to open those hosts and talk, you do not need Agent2Host.
 

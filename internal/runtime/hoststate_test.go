@@ -255,7 +255,8 @@ func TestKiroCommittedAuthDoesNotCopy(t *testing.T) {
 }
 
 func TestCodexOpaquePersistAndLock(t *testing.T) {
-	p, _ := prepAuth(t)
+	p, user := prepAuth(t)
+	mustWrite(t, filepath.Join(user, ".codex", "auth.json"), []byte(`{"from":"user"}`))
 	a, err := committed.Default().Select(adapter.HostCodex)
 	if err != nil {
 		t.Fatal(err)
@@ -265,21 +266,15 @@ func TestCodexOpaquePersistAndLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, filepath.Join(p.AuthProfile, "auth.json"), []byte(`{"from":"store"}`))
 	if _, err := bindHostAuth(p, authn); err != nil {
 		t.Fatal(err)
 	}
-	got := mustRead(t, filepath.Join(p.Private, "codex-home", "auth.json"))
-	if string(got) != `{"from":"store"}` {
-		t.Fatalf("got %s", got)
+	if _, err := os.Stat(filepath.Join(p.Private, "codex-home", "auth.json")); err == nil {
+		t.Fatal("must not copy Codex login into a private home")
 	}
-	mustWrite(t, filepath.Join(p.Private, "codex-home", "auth.json"), []byte(`{"from":"refresh"}`))
-	if err := finalizeHostAuth(p, authn); err != nil {
-		t.Fatal(err)
-	}
-	got = mustRead(t, filepath.Join(p.AuthProfile, "auth.json"))
-	if string(got) != `{"from":"refresh"}` {
-		t.Fatalf("persist %s", got)
+	got := mustRead(t, filepath.Join(user, ".codex", "auth.json"))
+	if string(got) != `{"from":"user"}` {
+		t.Fatalf("user Codex login changed: %s", got)
 	}
 }
 

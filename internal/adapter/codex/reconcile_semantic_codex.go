@@ -9,15 +9,8 @@ import (
 )
 
 func reconcileSemanticCodex(run *space.ResolvedAgentRun, intent adapter.ControlIntent, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan) error {
-	if intent.Has(adapter.ControlIsolation) {
-		home, ok := lp.Env[EnvHome]
-		want := adapter.PrivateToken + "/" + HomeDirRel
-		if !ok || home != want {
-			return fmt.Errorf("%w: %s must be %s", adapter.ErrSemanticMismatch, EnvHome, want)
-		}
-		if strings.Contains(home, adapter.WorkspaceToken) {
-			return fmt.Errorf("%w: %s must not use workspace token", adapter.ErrSemanticMismatch, EnvHome)
-		}
+	if _, ok := lp.Env[EnvHome]; ok {
+		return fmt.Errorf("%w: %s must not redirect the user's Codex home", adapter.ErrSemanticMismatch, EnvHome)
 	}
 	for i, a := range lp.Args {
 		if a == "--add-dir" && i+1 < len(lp.Args) {
@@ -26,17 +19,19 @@ func reconcileSemanticCodex(run *space.ResolvedAgentRun, intent adapter.ControlI
 			}
 		}
 	}
-	if intent.Has(adapter.ControlSandbox) {
+	rawCfg, _ := adapter.ProjectionContent(np, ConfigRel)
+	legacy := adapter.LaunchArgPresent(lp.Args, "--sandbox") || strings.Contains(string(rawCfg), "sandbox_mode")
+	if intent.Has(adapter.ControlSandbox) && !legacy {
 		if adapter.LaunchArgPresent(lp.Args, "--sandbox") {
 			return fmt.Errorf("%w: --sandbox selects legacy sandbox_mode and ignores default_permissions", adapter.ErrSemanticMismatch)
 		}
 	}
 	if intent.Has(adapter.ControlApprovals) {
 		got, ok := adapter.LaunchArgValue(lp.Args, "--ask-for-approval")
-		if !ok {
+		if !ok && !legacy {
 			return fmt.Errorf("%w: --ask-for-approval missing", adapter.ErrSemanticMismatch)
 		}
-		if run != nil && got != ApprovalFlag(run) {
+		if ok && run != nil && got != ApprovalFlag(run) {
 			return fmt.Errorf("%w: --ask-for-approval %q does not match synthesis", adapter.ErrSemanticMismatch, got)
 		}
 	}
@@ -60,7 +55,10 @@ func checkCodexProjectedConfig(run *space.ResolvedAgentRun, raw []byte) error {
 		return fmt.Errorf("%w: invalid config.toml: %v", adapter.ErrSemanticMismatch, err)
 	}
 	if _, has := doc["sandbox_mode"]; has {
-		return fmt.Errorf("%w: config must not set sandbox_mode (mutually exclusive with default_permissions)", adapter.ErrSemanticMismatch)
+		if _, hasProfile := doc["default_permissions"]; hasProfile {
+			return fmt.Errorf("%w: config must not mix sandbox_mode with default_permissions", adapter.ErrSemanticMismatch)
+		}
+		return checkCodexLegacyConfig(run, doc)
 	}
 	if _, has := doc["sandbox_workspace_write"]; has {
 		return fmt.Errorf("%w: config must not set sandbox_workspace_write (mutually exclusive with default_permissions)", adapter.ErrSemanticMismatch)
@@ -73,13 +71,10 @@ func checkCodexProjectedConfig(run *space.ResolvedAgentRun, raw []byte) error {
 	if !ok || gotApproval != ApprovalFlag(run) {
 		return fmt.Errorf("%w: config approval_policy mismatch", adapter.ErrSemanticMismatch)
 	}
-	features, ok := adapter.TOMLTable(doc, "features")
-	if !ok {
-		return fmt.Errorf("%w: config must disable global Apps MCP", adapter.ErrSemanticMismatch)
-	}
-	apps, ok := adapter.TOMLBool(features, "apps")
-	if !ok || apps {
-		return fmt.Errorf("%w: config must disable global Apps MCP", adapter.ErrSemanticMismatch)
+	if features, ok := adapter.TOMLTable(doc, "features"); ok {
+		if apps, has := adapter.TOMLBool(features, "apps"); has && !apps {
+			return fmt.Errorf("%w: config must not disable native Codex apps", adapter.ErrSemanticMismatch)
+		}
 	}
 	perms, ok := adapter.TOMLTable(doc, "permissions")
 	if !ok {
@@ -109,6 +104,26 @@ func checkCodexProjectedConfig(run *space.ResolvedAgentRun, raw []byte) error {
 		if !ok || enabled {
 			return fmt.Errorf("%w: config network must be disabled", adapter.ErrSemanticMismatch)
 		}
+	}
+	return nil
+}
+
+func checkCodexLegacyConfig(run *space.ResolvedAgentRun, doc map[string]any) error {
+	gotMode, ok := adapter.TOMLString(doc, "sandbox_mode")
+	if !ok || gotMode != codexSandboxFlag(run) {
+		return fmt.Errorf("%w: legacy sandbox_mode mismatch", adapter.ErrSemanticMismatch)
+	}
+	gotApproval, ok := adapter.TOMLString(doc, "approval_policy")
+	if !ok || gotApproval != ApprovalFlag(run) {
+		return fmt.Errorf("%w: config approval_policy mismatch", adapter.ErrSemanticMismatch)
+	}
+	net, ok := adapter.TOMLTable(doc, "sandbox_workspace_write")
+	if !ok {
+		return fmt.Errorf("%w: legacy config missing sandbox_workspace_write", adapter.ErrSemanticMismatch)
+	}
+	enabled, ok := adapter.TOMLBool(net, "network_access")
+	if !ok || enabled == adapter.NetworkDenied(run) {
+		return fmt.Errorf("%w: legacy network_access does not match declaration", adapter.ErrSemanticMismatch)
 	}
 	return nil
 }

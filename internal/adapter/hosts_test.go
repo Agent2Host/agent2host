@@ -110,8 +110,8 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 				t.Fatalf("%s class %s want host_private", f.RelPath, f.Class)
 			}
 		case strings.HasPrefix(f.RelPath, claude.SkillsDirRel+"/") || strings.HasPrefix(f.RelPath, claude.AgentsDirRel+"/"):
-			if f.Class != adapter.DestAuthProfile {
-				t.Fatalf("%s class %s want auth_profile", f.RelPath, f.Class)
+			if f.Class != adapter.DestProjection {
+				t.Fatalf("%s class %s want projection", f.RelPath, f.Class)
 			}
 		default:
 			if f.Class != adapter.DestProjection {
@@ -123,29 +123,27 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 	if !rels["CLAUDE.md"] || !rels[claude.SkillsDirRel+"/search-policy/SKILL.md"] || !rels[agentCardRel] {
 		t.Fatalf("files %v", rels)
 	}
-	if rels[".claude/agents/example-agent.md"] {
-		t.Fatal("must not emit project-scoped .claude/agents")
+	if !rels[".claude/agents/example-agent.md"] {
+		t.Fatal("session agent card must live in the run workspace .claude/agents")
 	}
-	if rels[".claude/skills/search-policy/SKILL.md"] {
-		t.Fatal("must not emit project-scoped .claude/skills")
+	if !rels[".claude/skills/search-policy/SKILL.md"] {
+		t.Fatal("session skills must live in the run workspace .claude/skills")
 	}
 	overlayDir := adapter.PrivateToken + "/" + claude.HomeDirRel
 	args := strings.Join(out.Plans.Launch.Args, " ")
 	if !strings.Contains(args, "--agent example-agent") ||
 		!strings.Contains(args, "--settings "+overlayDir+"/settings.json") ||
-		!strings.Contains(args, "--setting-sources user") ||
 		!strings.Contains(args, "--add-dir "+adapter.WorkspaceToken) ||
-		!strings.Contains(args, "--allowedTools") ||
-		!strings.Contains(args, "WebFetch") ||
-		!strings.Contains(args, "WebSearch") ||
+		strings.Contains(args, "--setting-sources") ||
+		strings.Contains(args, "--allowedTools") ||
 		strings.Contains(args, "--disallowedTools") {
 		t.Fatalf("launch args %v", out.Plans.Launch.Args)
 	}
 	if out.Plans.Launch.WorkingDirClass != adapter.DestWorkingDir {
 		t.Fatalf("cwd class %s", out.Plans.Launch.WorkingDirClass)
 	}
-	if out.Plans.Launch.Env[claude.EnvConfig] != adapter.AuthProfileToken {
-		t.Fatalf("CLAUDE_CONFIG_DIR must be the stable Auth Profile, got %v", out.Plans.Launch.Env)
+	if _, ok := out.Plans.Launch.Env[claude.EnvConfig]; ok {
+		t.Fatalf("must not redirect CLAUDE_CONFIG_DIR, got %v", out.Plans.Launch.Env)
 	}
 	body := fileBody(out.Plans.Projection.Files, claude.SettingsRel)
 	if !strings.Contains(body, `"enabled": true`) || !strings.Contains(body, `"failIfUnavailable": true`) {
@@ -157,8 +155,11 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 	if !strings.Contains(body, `"Bash"`) {
 		t.Fatalf("permission rules missing Bash:\n%s", body)
 	}
-	if strings.Contains(body, `"WebFetch"`) || strings.Contains(body, `"WebSearch"`) {
-		t.Fatalf("network allow must not deny WebFetch/WebSearch in settings:\n%s", body)
+	if !strings.Contains(body, `"WebFetch"`) || !strings.Contains(body, `"WebSearch"`) {
+		t.Fatalf("network allow must permit WebFetch/WebSearch in settings:\n%s", body)
+	}
+	if strings.Contains(body, `"strictAllowlist": true`) {
+		t.Fatalf("network allow must not close the sandbox allowlist:\n%s", body)
 	}
 	if !strings.Contains(body, `"Read"`) || !strings.Contains(body, `"Write"`) {
 		t.Fatalf("baseline FS allow missing:\n%s", body)
@@ -167,8 +168,8 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 		t.Fatalf("workspace host-config deny is obsolete:\n%s", body)
 	}
 	card := fileBody(out.Plans.Projection.Files, agentCardRel)
-	if !strings.Contains(card, "tools:") || !strings.Contains(card, "WebFetch") {
-		t.Fatalf("network allow must list WebFetch on the agent card:\n%s", card)
+	if strings.Contains(card, "tools:") {
+		t.Fatalf("agent card must not restrict native Claude tools:\n%s", card)
 	}
 	if out.Report.Security.Sandbox.Enforcement != "host_enforced" ||
 		out.Report.Security.Permissions.Enforcement != "host_enforced" {
@@ -176,6 +177,75 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 	}
 	assertCard(t, out.Plans.Projection.Files, agentCardRel, "example-agent", run.Description)
 	assertSkillFrontmatter(t, out.Plans.Projection.Files, claude.SkillsDirRel+"/search-policy/SKILL.md", "search-policy", "d")
+}
+
+func TestClaudeNetworkDenyClosesSandboxAllowlist(t *testing.T) {
+	reg := committed.New(foundLook(), stubVersion)
+	out, err := adapter.RunPipeline(reg, adapter.HostClaudeCode, sampleRun(true, false), adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Plans == nil {
+		t.Fatal("expected plans")
+	}
+	body := fileBody(out.Plans.Projection.Files, claude.SettingsRel)
+	if !strings.Contains(body, `"strictAllowlist": true`) {
+		t.Fatalf("network deny must close sandbox egress:\n%s", body)
+	}
+	if !strings.Contains(body, `"WebFetch"`) || !strings.Contains(body, `"WebSearch"`) {
+		t.Fatalf("network deny must deny web tools:\n%s", body)
+	}
+}
+
+func TestKiroV3ProjectionUsesPermissionsAndSandbox(t *testing.T) {
+	reg := committed.New(foundLook(), func(string) (string, error) { return "3.13.0", nil })
+	run := withNetworkAllow(sampleRun(true, false))
+	a, err := reg.Select(adapter.HostKiro)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := a.Probe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.Capabilities = adapter.CapabilitySnapshot{
+		Discovered: true,
+		Dialect:    adapter.DialectKiroAgentJSONV3,
+		Available:  []string{adapter.DialectKiroAgentJSONV3, adapter.DialectKiroAgentJSONV2},
+		Flags:      []string{"--agent"},
+	}
+	assess, _, err := a.Assess(run, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := compatibility.BuildRequirement(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := compatibility.Evaluate(compatibility.Envelope{
+		SchemaVersion:     "agent2host/compatibility/v1alpha1",
+		Agent2HostVersion: "0.0.0-test",
+		Subject:           compatibility.Subject{SystemID: run.SystemID, AgentID: run.AgentID, Revision: run.ArtifactRevision},
+		Host:              compatibility.HostRef{ID: adapter.HostKiro, Version: probe.HostVersion},
+		Adapter:           compatibility.AdapterRef{ID: adapter.HostKiro, Version: adapter.AdapterVersion},
+		Probe:             compatibility.Probe{Fingerprint: "sha256:" + strings.Repeat("a", 64)},
+	}, req, assess)
+	report.Decision = "allowed"
+	np, lp, err := a.Project(run, probe, report, adapter.ProjectionContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fileBody(np.Files, kiro.AgentsDirRel+"/example-agent.json")
+	if !strings.Contains(body, `"permissions"`) || strings.Contains(body, `"toolsSettings"`) {
+		t.Fatalf("V3 agent must use permissions, not toolsSettings:\n%s", body)
+	}
+	sandbox := fileBody(np.Files, kiro.SandboxRel)
+	if !strings.Contains(sandbox, `"DEFAULT_ALLOWED"`) {
+		t.Fatalf("V3 network allow must open sandbox network:\n%s", sandbox)
+	}
+	if strings.Contains(strings.Join(lp.Args, " "), "--v3") {
+		t.Fatalf("Kiro 3.x defaults to V3: %v", lp.Args)
+	}
 }
 
 func TestClaudeAuthProfileIsNotPerRunConfigDir(t *testing.T) {
@@ -188,7 +258,7 @@ func TestClaudeAuthProfileIsNotPerRunConfigDir(t *testing.T) {
 	if err := adapter.ValidateAuthDescription(d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Topology != adapter.AuthTopologyBoundRoot {
+	if d.Topology != adapter.AuthTopologyExternal {
 		t.Fatalf("topology %s", d.Topology)
 	}
 	if d.Profile.NativeAuthNamespace == "" || d.Profile.Provider == "" {
@@ -198,12 +268,8 @@ func TestClaudeAuthProfileIsNotPerRunConfigDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := out.Plans.Launch.Env[claude.EnvConfig]
-	if got != adapter.AuthProfileToken {
-		t.Fatalf("CLAUDE_CONFIG_DIR=%s want stable Auth Profile token", got)
-	}
-	if strings.Contains(got, adapter.PrivateToken) || strings.Contains(got, claude.HomeDirRel) {
-		t.Fatal("per-run host-config must not be the Claude login namespace")
+	if _, ok := out.Plans.Launch.Env[claude.EnvConfig]; ok {
+		t.Fatalf("Claude must use the user's own settings, got %v", out.Plans.Launch.Env)
 	}
 }
 
@@ -262,8 +328,8 @@ func TestClaudeCodeFilesystemEmptyScopesDeny(t *testing.T) {
 		}
 	}
 	card := fileBody(out.Plans.Projection.Files, claude.AgentsDirRel+"/example-agent.md")
-	if strings.Contains(card, "Read") || strings.Contains(card, "Write") {
-		t.Fatalf("agent card must omit FS tools:\n%s", card)
+	if strings.Contains(card, "tools:") {
+		t.Fatalf("agent card must not restrict native Claude tools:\n%s", card)
 	}
 }
 
@@ -359,28 +425,28 @@ func TestKiroProjectionDictionary(t *testing.T) {
 	for _, f := range np.Files {
 		rels[f.RelPath] = true
 	}
-	if !rels[agentRel] || !rels[kiro.SkillsDirRel+"/search-policy/SKILL.md"] || !rels[kiro.SettingsRel] {
+	if !rels[agentRel] || !rels[kiro.SkillsDirRel+"/search-policy/SKILL.md"] || !rels[kiro.SOPRel] {
 		t.Fatalf("files %v", rels)
 	}
 	if rels[".kiro/agents/example-agent.json"] {
-		t.Fatal("must not emit project .kiro/agents; card lives under kiro-home/agents")
+		t.Fatal("must not emit project .kiro/agents; card lives in the user's Kiro home")
 	}
 	args := strings.Join(lp.Args, " ")
 	if strings.Contains(args, "--v3") || !strings.Contains(args, "--agent example-agent") {
 		t.Fatalf("launch args want V2 --agent only, got %v", lp.Args)
 	}
-	if lp.Env[kiro.EnvHome] != adapter.WorkspaceToken+"/"+kiro.HomeDirRel {
-		t.Fatalf("KIRO_HOME %v", lp.Env)
+	if _, ok := lp.Env[kiro.EnvHome]; ok {
+		t.Fatalf("must not redirect KIRO_HOME, got %v", lp.Env)
 	}
 	body := fileBody(np.Files, agentRel)
-	if !strings.Contains(body, `"includeMcpJson": false`) {
-		t.Fatalf("agent missing includeMcpJson false:\n%s", body)
+	if !strings.Contains(body, `"includeMcpJson": true`) {
+		t.Fatalf("agent must keep the user's Kiro MCP config available:\n%s", body)
 	}
 	if strings.Contains(body, `"includePowers"`) || strings.Contains(body, `"permissions"`) {
 		t.Fatalf("agent must omit includePowers/permissions (2.20.1 drops agent):\n%s", body)
 	}
-	if !strings.Contains(body, `"toolsSettings"`) || !strings.Contains(body, `"web"`) {
-		t.Fatalf("network allow must project web tool and toolsSettings:\n%s", body)
+	if !strings.Contains(body, `"toolsSettings"`) || !strings.Contains(body, `"@builtin"`) {
+		t.Fatalf("network allow must keep native Kiro tools and toolsSettings:\n%s", body)
 	}
 	if strings.Contains(body, `"deniedCommands"`) {
 		t.Fatalf("network allow must not project curl/wget deny list:\n%s", body)
@@ -543,24 +609,26 @@ func TestCodexProjectionDictionary(t *testing.T) {
 	if !rels["AGENTS.md"] || !rels[codex.ConfigRel] || !rels[codex.AgentsRel] || !rels[skillRel] {
 		t.Fatalf("files %v", rels)
 	}
-	// Codex scans .agents/skills relative to cwd (ApprovedWorkingDirectory),
-	// so workspace-projected skills are invisible. Skills must live in CODEX_HOME.
 	if rels[".agents/skills/search-policy/SKILL.md"] {
 		t.Fatal("skills must not be projected to the workspace-only .agents/skills path")
 	}
 	for _, f := range np.Files {
-		if f.RelPath == codex.ConfigRel || f.RelPath == codex.AgentsRel || f.RelPath == skillRel {
-			if f.Class != adapter.DestHostPrivate {
-				t.Fatalf("%s class %s want host_private", f.RelPath, f.Class)
-			}
+		if f.RelPath == skillRel && f.Class != adapter.DestNativeHome {
+			t.Fatalf("%s class %s want native_home", f.RelPath, f.Class)
+		}
+		if (f.RelPath == codex.ConfigRel || f.RelPath == codex.AgentsRel) && f.Class != adapter.DestHostPrivate {
+			t.Fatalf("%s class %s want host_private", f.RelPath, f.Class)
 		}
 	}
 	args := strings.Join(lp.Args, " ")
 	if !strings.Contains(args, "--add-dir "+adapter.WorkspaceToken) || strings.Contains(args, adapter.PrivateToken) {
 		t.Fatalf("launch args %v", lp.Args)
 	}
-	if lp.Env[codex.EnvHome] != adapter.PrivateToken+"/"+codex.HomeDirRel {
-		t.Fatalf("CODEX_HOME %v", lp.Env)
+	if !strings.Contains(args, "-c ") {
+		t.Fatalf("Codex session rules must be overlaid with -c, got %v", lp.Args)
+	}
+	if _, ok := lp.Env[codex.EnvHome]; ok {
+		t.Fatalf("must not redirect CODEX_HOME, got %v", lp.Env)
 	}
 }
 
@@ -608,7 +676,7 @@ func TestCodexConfigUsesPermissionProfile(t *testing.T) {
 	}
 }
 
-func TestCodexOfficialIdentityAndAppsDisabled(t *testing.T) {
+func TestCodexOfficialIdentityAndNativeApps(t *testing.T) {
 	reg := committed.New(foundLook(), stubVersion)
 	run := registerOfficialRun(t, "dev-studio", "code-reviewer")
 	out, err := adapter.RunPipeline(reg, adapter.HostCodex, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
@@ -628,11 +696,10 @@ func TestCodexOfficialIdentityAndAppsDisabled(t *testing.T) {
 		}
 	}
 	body := string(cfg)
-	if strings.Contains(body, "[features]") {
-		t.Fatalf("[features] table swallows subsequent keys; use features.apps dotted form:\n%s", body)
+	if strings.Contains(body, "features.apps = false") {
+		t.Fatalf("native Codex apps must stay available:\n%s", body)
 	}
 	for _, want := range []string{
-		"features.apps = false",
 		"developer_instructions = ",
 		"code-reviewer",
 		"Do not identify as the default Host assistant",
@@ -872,17 +939,20 @@ func TestClaudeCodeProjectsMCPAllowlistAndQuotedHooks(t *testing.T) {
 		t.Fatal("unbound relative MCP arg leaked into plan")
 	}
 	args := strings.Join(out.Plans.Launch.Args, " ")
-	if !strings.Contains(args, "mcp__example-mcp__search_policy") {
-		t.Fatalf("allowedTools missing declared MCP tool: %v", out.Plans.Launch.Args)
+	if strings.Contains(args, "--allowedTools") {
+		t.Fatalf("launch must not pre-approve a narrowed tool list: %v", out.Plans.Launch.Args)
 	}
 	if strings.Contains(args, "forbidden_echo") {
 		t.Fatal("non-allowlisted MCP tool leaked into launch args")
 	}
-	card := fileBody(out.Plans.Projection.Files, claude.AgentsDirRel+"/example-agent.md")
-	if !strings.Contains(card, "mcp__example-mcp__search_policy") || strings.Contains(card, "forbidden_echo") {
-		t.Fatalf("agent card tools:\n%s", card)
-	}
 	settings := fileBody(out.Plans.Projection.Files, claude.SettingsRel)
+	if !strings.Contains(settings, "mcp__example-mcp__search_policy") || strings.Contains(settings, "forbidden_echo") {
+		t.Fatalf("settings must allow only declared MCP tools:\n%s", settings)
+	}
+	card := fileBody(out.Plans.Projection.Files, claude.AgentsDirRel+"/example-agent.md")
+	if strings.Contains(card, "tools:") {
+		t.Fatalf("agent card must not restrict native Claude tools:\n%s", card)
+	}
 	if !strings.Contains(settings, adapter.WorkspaceToken+"/hooks/before-tool.py") || !strings.Contains(settings, `'arg with space'`) {
 		t.Fatalf("hook argv not workspace-bound/quoted:\n%s", settings)
 	}
@@ -1007,7 +1077,7 @@ func TestKiroMCPSecretsUseEnvInterpolation(t *testing.T) {
 		t.Fatalf("Kiro agent JSON must use ${NAME} per host docs:\n%s", body)
 	}
 	for _, f := range out.Plans.Projection.Files {
-		if f.RelPath == agentRel && f.Class != adapter.DestProjection {
+		if f.RelPath == agentRel && f.Class != adapter.DestNativeHome {
 			t.Fatalf("agent card class %s", f.Class)
 		}
 	}
