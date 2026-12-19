@@ -43,6 +43,33 @@ func attachNativeHome(p Prepared, hostID string, getenv func(string) string) Pre
 	return p
 }
 
+func ensureNativeHome(p Prepared) error {
+	if p.NativeHome == "" {
+		return nil
+	}
+	fi, err := os.Lstat(p.NativeHome)
+	if os.IsNotExist(err) {
+		return os.Mkdir(p.NativeHome, runtimeDirMode)
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		target, serr := os.Stat(p.NativeHome)
+		if serr != nil {
+			return serr
+		}
+		if !target.IsDir() {
+			return fmt.Errorf("%w: native host home is not a directory", ErrPathEscape)
+		}
+		return nil
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: native host home is not a directory", ErrPathEscape)
+	}
+	return nil
+}
+
 func backupNativeHomeFiles(p Prepared, plan adapter.NativeProjectionPlan) (Prepared, error) {
 	if p.NativeHome == "" {
 		return p, nil

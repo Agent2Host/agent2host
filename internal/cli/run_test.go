@@ -316,6 +316,7 @@ func registerOfficialRun(t *testing.T, system string) (home, stub string) {
 		t.Fatal(err)
 	}
 	home = t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	var out, errb bytes.Buffer
 	if cli.Main([]string{"a2h", "--home", home, "register", src}, &out, &errb) != 0 {
 		t.Fatalf("register %s", errb.String())

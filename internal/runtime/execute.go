@@ -63,6 +63,9 @@ func Execute(p Prepared, auth *Authorization, report compatibility.Report, opts 
 		return failExecute(p, report, out, ClassInfra, "auth_profile", err, true)
 	}
 	p = attachNativeHome(p, plans.Projection.HostID, opts.Getenv)
+	if err := ensureNativeHome(p); err != nil {
+		return failExecute(p, report, out, ClassInfra, "native_home", err, true)
+	}
 	p, err = backupNativeHomeFiles(p, plans.Projection)
 	if err != nil {
 		return failExecute(p, report, out, ClassInfra, "native_home", err, true)
