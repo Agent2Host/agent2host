@@ -14,10 +14,11 @@ import (
 // agy with its own ~/.gemini login and settings. Session files live in the run
 // workspace and are loaded through --add-dir:
 //
-//	$A2H_WORKSPACE/.agents/agents/<id>/agent.md   (role, tool servers, Skill paths)
+//	$A2H_WORKSPACE/.agents/agents/a2h-<id>.md     (role, tool servers, Skill paths)
 //	$A2H_WORKSPACE/.agents/skills/<id>/SKILL.md
 //	$A2H_WORKSPACE/GEMINI.md
 //	$A2H_WORKSPACE/.agents/hooks.json
+//	$A2H_WORKSPACE/.repo                     (keeps the folders above out)
 //
 //	$A2H_PRIVATE/host-config/settings.json   (--settings, session-only)
 //
@@ -27,14 +28,13 @@ import (
 const (
 	HomeDirRel   = "host-config"
 	SettingsRel  = HomeDirRel + "/settings.json"
-	AgentsDirRel = ".agents/agents"
 	SkillsDirRel = ".agents/skills"
 	HooksRel     = ".agents/hooks.json"
 	SOPRel       = "GEMINI.md"
 )
 
 func AgentCardRel(agentID string) string {
-	return AgentsDirRel + "/" + agentID + "/agent.md"
+	return adapter.AntigravityAgentCardRel(agentID)
 }
 
 func antigravityIntent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapter.ControlIntent {
@@ -80,6 +80,9 @@ func projectAntigravity(run *space.ResolvedAgentRun, report compatibility.Report
 	files = append(files, extra...)
 	files = append(files, adapter.ProjectionFile{
 		RelPath: SettingsRel, Class: adapter.DestHostPrivate, Content: settings, FromContent: "adapter:antigravity-settings",
+	}, adapter.ProjectionFile{
+		RelPath: adapter.AntigravityTopMarker, Class: adapter.DestProjection, FromContent: "adapter:antigravity-top-marker",
+		Content: []byte("With this file, Antigravity CLI does not look for more roles, hooks and rules in the folders above.\n"),
 	})
 	if len(hooksJSON) > 0 {
 		files = append(files, adapter.ProjectionFile{
@@ -96,7 +99,7 @@ func projectAntigravity(run *space.ResolvedAgentRun, report compatibility.Report
 func antigravityHostFiles(run *space.ResolvedAgentRun, report compatibility.Report) (settings, hooksJSON []byte, extras []adapter.ProjectionFile) {
 	deny, ask, allow := PermissionRules(run, report)
 	set := map[string]any{
-		"toolPermission":          "request-review",
+		"toolPermission":          toolPermission(run),
 		"enableTerminalSandbox":   true,
 		"allowNonWorkspaceAccess": false,
 		"agentMode":               adapter.AntigravityExpectedMode,
@@ -177,8 +180,21 @@ func antigravityShellApproval(run *space.ResolvedAgentRun) string {
 	return adapter.ShellExecuteDeclared(run)
 }
 
+// toolPermission is the preset for calls that no rule covers. An Agent that may
+// run commands without asking gets the one that approves them inside the
+// terminal sandbox only. A command(*) allow rule would also approve a command
+// that asks to leave the sandbox, and nothing would then keep it inside the
+// project or away from the network.
+func toolPermission(run *space.ResolvedAgentRun) string {
+	if antigravityShellApproval(run) == "never" {
+		return "proceed-in-sandbox"
+	}
+	return "request-review"
+}
+
 // PermissionRules maps the portable declaration onto Antigravity action(target)
-// rules. A tool without a rule still needs the user's answer.
+// rules. A tool without a rule still needs the user's answer, except for
+// commands under the preset that toolPermission picks.
 func PermissionRules(run *space.ResolvedAgentRun, report compatibility.Report) (deny, ask, allow []string) {
 	deny = []string{}
 	ask = []string{}
@@ -192,19 +208,19 @@ func PermissionRules(run *space.ResolvedAgentRun, report compatibility.Report) (
 	switch antigravityShellApproval(run) {
 	case "always", "on_boundary":
 		ask = append(ask, "command(*)")
-	case "never":
-		allow = append(allow, "command(*)")
 	}
+	// The terminal sandbox also follows the rules for a named folder, but not
+	// those with "*". Without the second rule a shell command could still change
+	// or read the project.
 	if !adapter.FSReadAllowed(run) {
-		deny = append(deny, "read_file(*)")
+		deny = append(deny, "read_file(*)", "read_file("+adapter.WorkingDirToken+")")
 	}
 	if !adapter.FSWriteAllowed(run) {
-		deny = append(deny, "write_file(*)")
-	} else {
-		// The run folder is an extra workspace. A result written there would be
-		// deleted with the session.
-		deny = append(deny, "write_file("+adapter.WorkspaceToken+")")
+		deny = append(deny, "write_file(*)", "write_file("+adapter.WorkingDirToken+")")
 	}
+	// The run folder is an extra workspace. A result written there would be
+	// deleted with the session, and a changed hook would no longer protect.
+	deny = append(deny, "write_file("+adapter.WorkspaceToken+")")
 	for _, sid := range adapter.IncludedMCPServerIDs(run, report) {
 		for _, tool := range run.MCPServers[sid].Tools {
 			allow = append(allow, "mcp("+sid+"/"+tool.Name+")")
@@ -218,8 +234,17 @@ func PermissionRules(run *space.ResolvedAgentRun, report compatibility.Report) (
 // agy 1.6.2 unable to run commands or write files. MCP tools come from the
 // card's mcpServers; listing call_mcp_tool, list_resources, or read_resource
 // fails executor construction on agy 1.6.2.
-func NativeTools() []string {
-	return []string{
+//
+// No permission rule covers search_web, so an Agent without network access does
+// not get it. It cannot define new subagents either, because each of them gets
+// web search. It can still start copies of itself.
+//
+// A role that the project or the user set up can bring its own tool servers.
+// No setting keeps the Agent from starting such a role, so subagents are off
+// while there is one.
+func NativeTools(run *space.ResolvedAgentRun, outsideRoles bool) []string {
+	online := !adapter.NetworkDenied(run)
+	tools := []string{
 		"read_file",
 		"write_file",
 		"edit_file",
@@ -227,19 +252,24 @@ func NativeTools() []string {
 		"grep_search",
 		"find_by_name",
 		"run_command",
-		"search_web",
 		"manage_task",
 		"schedule",
-		"invoke_subagent",
-		"define_subagent",
-		"send_message",
-		"manage_subagents",
 		"ask_question",
 		"generate_image",
 	}
+	if online {
+		tools = append(tools, "search_web")
+	}
+	if !outsideRoles {
+		tools = append(tools, "invoke_subagent", "send_message", "manage_subagents")
+		if online {
+			tools = append(tools, "define_subagent")
+		}
+	}
+	return tools
 }
 
-func antigravityAgentCard(run *space.ResolvedAgentRun, report compatibility.Report) []byte {
+func antigravityAgentCard(run *space.ResolvedAgentRun, report compatibility.Report, pctx adapter.ProjectionContext) []byte {
 	var b strings.Builder
 	// JSON is also valid YAML, so both lists stay on one line each.
 	list := func(key string, value any) {
@@ -259,7 +289,7 @@ func antigravityAgentCard(run *space.ResolvedAgentRun, report compatibility.Repo
 		list("skills", skills)
 	}
 	b.WriteString("tools:\n")
-	for _, tool := range NativeTools() {
+	for _, tool := range NativeTools(run, pctx.OutsideRoles) {
 		b.WriteString("  - ")
 		b.WriteString(tool)
 		b.WriteByte('\n')
@@ -284,12 +314,13 @@ func antigravityAgentCard(run *space.ResolvedAgentRun, report compatibility.Repo
 
 // antigravityCardFile is the complete role card: the SOP, where the session
 // files are, and which folder to work in.
-func antigravityCardFile(run *space.ResolvedAgentRun, report compatibility.Report) adapter.ProjectionFile {
+func antigravityCardFile(run *space.ResolvedAgentRun, report compatibility.Report, pctx adapter.ProjectionContext) adapter.ProjectionFile {
 	rel := AgentCardRel(run.AgentID)
 	card := []adapter.ProjectionFile{{
-		RelPath: rel, Class: adapter.DestProjection, Content: antigravityAgentCard(run, report), FromContent: run.AgentSpec,
+		RelPath: rel, Class: adapter.DestProjection, Content: antigravityAgentCard(run, report, pctx), FromContent: run.AgentSpec,
 	}}
-	card = adapter.AppendSessionFileHints(card, []string{rel}, run, report)
+	card = adapter.AppendSessionFileHints(card, []string{rel}, run, report, true)
+	card = adapter.AppendOwnFiles(card, []string{rel}, run, report)
 	return adapter.AppendProjectFolderNote(card, rel)[0]
 }
 
@@ -298,10 +329,10 @@ func antigravityHooks(run *space.ResolvedAgentRun, report compatibility.Report) 
 		name, event string
 		toolEvent   bool
 	}{
-		adapter.HookSessionStart:   {"a2h-session-start", "SessionStart", false},
-		adapter.HookBeforeToolCall: {"a2h-before-tool", "PreToolUse", true},
-		adapter.HookAfterToolCall:  {"a2h-after-tool", "PostToolUse", true},
-		adapter.HookAgentStop:      {"a2h-agent-stop", "Stop", false},
+		adapter.HookSessionStart:   {"session-start", "SessionStart", false},
+		adapter.HookBeforeToolCall: {"before-tool", "PreToolUse", true},
+		adapter.HookAfterToolCall:  {"after-tool", "PostToolUse", true},
+		adapter.HookAgentStop:      {"agent-stop", "Stop", false},
 	}
 	bindings := adapter.IncludedHookBindings(adapter.HostAntigravityCLI, run, report)
 	handlers := map[string][]any{}
@@ -317,7 +348,10 @@ func antigravityHooks(run *space.ResolvedAgentRun, report compatibility.Report) 
 	out := map[string]any{}
 	for event, list := range handlers {
 		host := hostEvents[event]
-		out[host.name] = map[string]any{host.event: list}
+		out[adapter.AntigravityHookName(host.name)] = map[string]any{host.event: list}
+	}
+	if adapter.HasLimits(run) {
+		out[adapter.AntigravityMessageHook] = adapter.AntigravityMessageGuard()
 	}
 	return out, adapter.HookFiles(run, bindings)
 }

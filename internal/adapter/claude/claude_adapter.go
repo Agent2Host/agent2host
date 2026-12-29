@@ -65,13 +65,15 @@ func (a *claudeCodeAdapter) Project(run *space.ResolvedAgentRun, probe adapter.P
 	}
 	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP("CLAUDE.md"), adapter.SkillDir(SkillsDirRel), adapter.DestProjection)
 	lp := adapter.Launch(probe, "claude-code:--agent")
-	files, lp = projectClaude(run, report, files, lp, pctx)
-	files = adapter.AppendSessionFileHints(files, []string{"CLAUDE.md", AgentsDirRel + "/" + run.AgentID + ".md"}, run, report)
-	files = adapter.AppendProjectFolderNote(files, AgentsDirRel+"/"+run.AgentID+".md")
+	files, lp = projectClaude(run, report, files, lp, pctx, claudeWriteFence(probe.HostVersion))
+	cardRel := agentCardRel(run)
+	files = adapter.AppendSessionFileHints(files, []string{"CLAUDE.md", cardRel}, run, report, true)
+	files = adapter.AppendOwnFiles(files, []string{cardRel}, run, report)
+	files = adapter.AppendProjectFolderNote(files, cardRel)
 	lp.Secrets = claudeSecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
 	np := adapter.NativeProjectionPlan{HostID: adapter.HostClaudeCode, Files: files, Layout: &adapter.DeliveryLayout{
-		SOPRel: AgentsDirRel + "/" + run.AgentID + ".md", SkillsDir: SkillsDirRel, HintsRel: AgentsDirRel + "/" + run.AgentID + ".md",
+		SOPRel: cardRel, SkillsDir: SkillsDirRel, HintsRel: cardRel,
 		HooksRel: SettingsRel, MCPRel: MCPRel,
 	}}
 	intent := claudeIntent(run, probe)

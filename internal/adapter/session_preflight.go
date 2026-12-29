@@ -1,12 +1,14 @@
 package adapter
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -18,20 +20,103 @@ var ErrSessionConflict = errors.New("session conflict")
 // PreflightInput is what the Host would find around this session. check, run
 // and the last step before launch all use it, so they give the same answer.
 type PreflightInput struct {
-	HostID     string
-	Executable string
-	WorkRoot   string
-	UserHome   string
-	AgentID    string
-	SkillIDs   []string
-	MCPServers []string
+	HostID      string
+	HostVersion string
+	Executable  string
+	WorkRoot    string
+	UserHome    string
+	AgentID     string
+	SkillIDs    []string
+	MCPServers  []string
+	// AskEveryCommand means that nobody but the user may approve a command.
+	AskEveryCommand bool
+	// Subagents means that the planned session lets the Agent start them.
+	Subagents bool
 }
 
-// SessionPreflight refuses names that hide this session's own files. For Codex
-// it also returns the tool servers that this session has to turn off by name.
-// The other Hosts load only the servers in the session's own files.
-func SessionPreflight(in PreflightInput) ([]string, error) {
-	if err := CheckNameConflicts(in); err != nil || in.HostID != HostCodex {
+// CheckSession refuses what would take the place of this session's own files,
+// or of the user's approval. It runs again right before launch, because files
+// can change while the user reads the warnings.
+func CheckSession(in PreflightInput) error {
+	if err := CheckNameConflicts(in); err != nil {
+		return err
+	}
+	if in.Subagents {
+		if path := antigravityOutsideRole(in); path != "" {
+			return fmt.Errorf("%w: %s can now add a role that this Agent does not declare; start the session again", ErrSessionConflict, path)
+		}
+	}
+	return checkClaudeApprovals(in)
+}
+
+// sessionSwitches lists what this session has to turn off, besides tool servers,
+// and what the user should know about this folder and machine first.
+func sessionSwitches(in PreflightInput) (off, notices []string, err error) {
+	switch in.HostID {
+	case HostClaudeCode:
+		return claudeSwitches(in)
+	case HostCodex:
+		if off = codexOtherSkills(in); len(off) > 0 {
+			notices = []string{fmt.Sprintf("These Skills are off in this session, because the Agent has its own with the same name: %s.", strings.Join(off, ", "))}
+		}
+	case HostAntigravityCLI:
+		if path := antigravityOutsideRole(in); path != "" {
+			notices = []string{fmt.Sprintf("This Agent cannot start subagents in this session, because %s can add a role with its own tool servers.", path)}
+		}
+	}
+	return off, notices, nil
+}
+
+// CheckSwitches runs right before launch. It refuses when something has been
+// added that the planned session does not turn off.
+func CheckSwitches(in PreflightInput, planned []string) error {
+	off, _, err := sessionSwitches(in)
+	if err != nil {
+		return err
+	}
+	for _, name := range off {
+		if !slices.Contains(planned, name) {
+			return fmt.Errorf("%w: %s was added while this session was being prepared; start the session again", ErrSessionConflict, name)
+		}
+	}
+	return nil
+}
+
+// antigravityOutsideRole returns a file that can add a role to this session, or
+// "". Some of these files name other folders; what is in those is not looked up.
+func antigravityOutsideRole(in PreflightInput) string {
+	if in.HostID != HostAntigravityCLI {
+		return ""
+	}
+	seen := map[string]bool{}
+	dirs, plugins := antigravityDirs(in.WorkRoot, realDir(in.UserHome))
+	for _, dir := range append(dirs, plugins...) {
+		for _, path := range hostFiles(filepath.Join(dir, "agents"), seen) {
+			if strings.EqualFold(filepath.Ext(path), ".md") {
+				return path
+			}
+		}
+		for _, name := range []string{"agents.json", "plugins.json"} {
+			if path := filepath.Join(dir, name); len(hostFileHead(path)) > 0 {
+				return path
+			}
+		}
+	}
+	// The top folder of a project can name a folder for personal roles.
+	if roots := antigravityProjectDirs(in.WorkRoot); len(roots) > 0 {
+		path := filepath.Join(roots[len(roots)-1], ".gemini", "config.json")
+		if raw := hostFileHead(path); bytes.Contains(raw, []byte("personal_customization_dir")) || bytes.Contains(raw, []byte(`\u`)) {
+			return path
+		}
+	}
+	return ""
+}
+
+// SessionPreflight runs CheckSession. For Codex it also returns the tool
+// servers that this session has to turn off by name. The other Hosts load only
+// the servers in the session's own files.
+func SessionPreflight(in PreflightInput) ([]ForeignServer, error) {
+	if err := CheckSession(in); err != nil || in.HostID != HostCodex {
 		return nil, err
 	}
 	foreign, err := codexForeignMCP(in)
@@ -42,7 +127,8 @@ func SessionPreflight(in PreflightInput) ([]string, error) {
 	for _, id := range in.MCPServers {
 		own[id] = true
 	}
-	for _, name := range foreign {
+	for _, srv := range foreign {
+		name := srv.Name
 		if own[name] {
 			return nil, fmt.Errorf("%w: a tool server named %q is already set up on this machine or in this project, and %s could use it instead of the Agent's own; rename one of them",
 				ErrSessionConflict, name, in.HostID)
@@ -63,23 +149,31 @@ var claudeManagedDirs = []string{
 // parent up to the repository root (seen in real sessions with agy 1.6.3).
 var antigravityDirNames = []string{".agents", ".agent", "_agents", "_agent"}
 
-// CheckNameConflicts looks where each Host looks. Real sessions showed that an
-// Agent or Skill in the project wins over the copy in the session folder, and
-// that Claude Code also prefers the user's own Skills. It runs again right
-// before launch, because files can change while the user reads the warnings.
+// CheckNameConflicts looks where each Host looks. Real sessions showed that on
+// most Hosts an Agent or Skill in the project wins over the copy in the session
+// folder, and that Claude Code also prefers the user's own Skills.
 func CheckNameConflicts(in PreflightInput) error {
+	if in.HostID == HostCodex {
+		// The Codex role is session text, not a named file, and codexOtherSkills
+		// finds the Skills that the session turns off.
+		return nil
+	}
 	agents, skills := conflictDirs(in)
+	name := in.AgentID
+	if in.HostID == HostClaudeCode {
+		name = ClaudeSessionAgent(name)
+	}
 	seen := map[string]bool{}
 	for _, dir := range uniqueStrings(agents) {
 		if in.AgentID == "" {
 			break
 		}
-		path, err := findNamedAgent(filepath.Join(dir, "agents"), in.AgentID, seen)
+		path, err := findNamedAgent(filepath.Join(dir, "agents"), name, seen)
 		if err != nil {
 			return err
 		}
 		if path != "" {
-			return nameConflict(in.HostID, "Agent", in.AgentID, path)
+			return nameConflict(in.HostID, "Agent", name, path)
 		}
 	}
 	for _, dir := range uniqueStrings(skills) {
@@ -92,13 +186,20 @@ func CheckNameConflicts(in PreflightInput) error {
 	return nil
 }
 
+// ClaudeSessionAgent is the name of an Agent in its Claude Code session. Claude
+// Code has agents of its own, such as "plan". In a folder that is not trusted it
+// uses those in place of a session file with the same name (seen with 2.1.358).
+func ClaudeSessionAgent(agentID string) string { return "a2h-" + agentID }
+
 // conflictDirs lists the folders whose agents/ and skills/ can hide the
 // session's own.
 func conflictDirs(in PreflightInput) (agents, skills []string) {
 	home := realDir(in.UserHome)
 	switch in.HostID {
 	case HostClaudeCode:
-		for _, dir := range ancestors(in.WorkRoot) {
+		// Without a repository, Claude Code reads all folders above this one.
+		dirs, _ := dirsUpTo(in.WorkRoot, isRepoRoot)
+		for _, dir := range dirs {
 			skills = append(skills, filepath.Join(dir, ".claude"))
 			// Claude Code prefers the session's Agent over the user's own, but
 			// not over a project's.
@@ -117,10 +218,7 @@ func conflictDirs(in PreflightInput) (agents, skills []string) {
 		}
 		return agents, agents
 	case HostCodex:
-		// The Codex role is session text, not a named file. Agent2Host already
-		// leaves out same-named Skills from the user's own ~/.agents, but Codex
-		// reads that folder again when the home folder is part of the project.
-		for _, dir := range projectDirs(in.WorkRoot) {
+		for _, dir := range codexProjectDirs(in.WorkRoot, home) {
 			skills = append(skills, filepath.Join(dir, ".agents"), filepath.Join(dir, ".codex"))
 		}
 		if home != "" {
@@ -128,24 +226,44 @@ func conflictDirs(in PreflightInput) (agents, skills []string) {
 		}
 		return nil, skills
 	case HostAntigravityCLI:
-		for _, dir := range projectDirs(in.WorkRoot) {
-			for _, name := range antigravityDirNames {
-				agents = append(agents, filepath.Join(dir, name))
-			}
+		// The session's role has a name of its own, and its Skills win over
+		// others with the same name. Only a plugin's Skill is listed next to
+		// ours, and then nothing but the role's text tells them apart.
+		_, plugins := antigravityDirs(in.WorkRoot, home)
+		return nil, plugins
+	}
+	return agents, skills
+}
+
+// antigravityDirs lists the folders that Antigravity CLI takes roles and Skills
+// from, and the plugins in them that are turned on. "agy agents" lists the roles
+// from all of these (agy 1.6.3).
+func antigravityDirs(workRoot, home string) (dirs, plugins []string) {
+	for _, dir := range antigravityProjectDirs(workRoot) {
+		for _, name := range antigravityDirNames {
+			dirs = append(dirs, filepath.Join(dir, name))
 		}
-		if home != "" {
-			agents = append(agents, filepath.Join(home, ".gemini", "config"))
-		}
-		skills = append(skills, agents...)
-		// A plugin's Skill does not replace the session's, but both are listed.
-		for _, dir := range agents {
-			entries, _ := os.ReadDir(filepath.Join(dir, "plugins"))
-			for _, entry := range entries {
-				skills = append(skills, filepath.Join(dir, "plugins", entry.Name()))
+	}
+	var user struct {
+		Plugins map[string]struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"plugins"`
+	}
+	if home != "" {
+		gemini := filepath.Join(home, ".gemini")
+		dirs = append(dirs, filepath.Join(gemini, "config"), gemini, filepath.Join(gemini, "antigravity-cli"))
+		_ = json.Unmarshal(hostFileHead(filepath.Join(gemini, "config", "config.json")), &user)
+	}
+	for _, dir := range dirs {
+		entries, _ := os.ReadDir(filepath.Join(dir, "plugins"))
+		for _, entry := range entries {
+			plugin := filepath.Join(dir, "plugins", entry.Name())
+			if on := user.Plugins[entry.Name()].Enabled; (on == nil || *on) && exists(filepath.Join(plugin, "plugin.json")) {
+				plugins = append(plugins, plugin)
 			}
 		}
 	}
-	return agents, skills
+	return dirs, plugins
 }
 
 func nameConflict(hostID, kind, id, path string) error {
@@ -170,8 +288,15 @@ func realDir(dir string) string {
 	}
 }
 
+// isRepoRoot reports whether dir is the top of a Git repository. A submodule or
+// a linked worktree has a .git file; a .git folder without HEAD is nothing.
 func isRepoRoot(dir string) bool {
-	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	info, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil && (!info.IsDir() || exists(filepath.Join(dir, ".git", "HEAD")))
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
 	return err == nil
 }
 
@@ -189,61 +314,115 @@ func ancestors(dir string) []string {
 	}
 }
 
-// projectDirs lists the folders that Codex and Antigravity CLI read as part of
-// the project: up to the repository root, or only dir itself when there is no
-// repository.
-func projectDirs(dir string) []string {
+// dirsUpTo lists dir and its parents up to the first one that top accepts, and
+// says whether there is one. If not, it lists all of them.
+func dirsUpTo(dir string, top func(string) bool) ([]string, bool) {
 	dirs := ancestors(dir)
-	for i, d := range dirs {
-		if isRepoRoot(d) {
-			return dirs[:i+1]
+	i := slices.IndexFunc(dirs, top)
+	if i < 0 {
+		return dirs, false
+	}
+	return dirs[:i+1], true
+}
+
+// projectDirs lists dir and its parents up to the first top that is found, or
+// only dir itself. The tops are tried in order.
+func projectDirs(dir string, tops ...func(string) bool) []string {
+	for _, top := range tops {
+		if dirs, found := dirsUpTo(dir, top); found {
+			return dirs
 		}
 	}
+	dirs := ancestors(dir)
 	return dirs[:min(len(dirs), 1)]
+}
+
+// codexProjectDirs lists the folders that Codex reads as part of the project.
+// The user can choose what marks the top of a project.
+func codexProjectDirs(dir, home string) []string {
+	markers := []any{".git"}
+	files := []string{"/etc/codex/config.toml"}
+	if home != "" {
+		files = append(files, filepath.Join(home, ".codex", "config.toml"))
+	}
+	for _, path := range files {
+		if doc, err := ParseTOMLMap(hostFileHead(path)); err == nil {
+			if list, ok := doc["project_root_markers"].([]any); ok {
+				markers = list
+			}
+		}
+	}
+	return projectDirs(dir, func(d string) bool {
+		return slices.ContainsFunc(markers, func(marker any) bool {
+			name, ok := marker.(string)
+			return ok && (name == ".git" && isRepoRoot(d) || name != ".git" && exists(filepath.Join(d, name)))
+		})
+	})
+}
+
+// AntigravityTopMarker marks the top folder of a checkout of many repositories,
+// and goes before the top of a single one. The session folder has it too, or
+// Antigravity CLI would also read the folders above it when they belong to a
+// repository, such as a home folder under version control.
+const AntigravityTopMarker = ".repo"
+
+// antigravityProjectDirs lists the folders that Antigravity CLI reads as part
+// of the project (seen with "agy agents", agy 1.6.3).
+func antigravityProjectDirs(dir string) []string {
+	return projectDirs(dir, func(d string) bool {
+		return exists(filepath.Join(d, AntigravityTopMarker))
+	}, func(d string) bool {
+		return isRepoRoot(d) || exists(filepath.Join(d, ".jj"))
+	})
 }
 
 // maxHostFile limits how much of a Host file is read to find its name.
 const maxHostFile = 4 << 20
 
-// findNamedAgent looks through dir and all folders below it. Links can form a
-// circle, so each real folder is read once. What this user cannot read, the
-// Host cannot read either.
+// findNamedAgent looks through dir and all folders below it.
 func findNamedAgent(dir, id string, seen map[string]bool) (string, error) {
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil || seen[real] {
-		return "", nil
-	}
-	seen[real] = true
-	entries, _ := os.ReadDir(dir)
-	for _, entry := range entries {
-		path := filepath.Join(dir, entry.Name())
-		info, err := os.Stat(path)
-		if err != nil {
-			continue
-		}
-		if info.IsDir() {
-			if found, err := findNamedAgent(path, id, seen); found != "" || err != nil {
-				return found, err
-			}
-			continue
-		}
+	for _, path := range hostFiles(dir, seen) {
 		ext := strings.ToLower(filepath.Ext(path))
 		if ext != ".md" && ext != ".json" {
 			continue
 		}
-		base := strings.TrimSuffix(entry.Name(), filepath.Ext(path))
+		base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		if base == "agent" && ext == ".md" {
-			base = filepath.Base(dir)
+			base = filepath.Base(filepath.Dir(path))
 		}
 		if base == id || declaredName(path) == id {
 			return path, nil
 		}
 		// In Markdown the name is at the top, but in JSON it can be anywhere.
-		if ext == ".json" && info.Size() > maxHostFile {
+		if info, err := os.Stat(path); ext == ".json" && err == nil && info.Size() > maxHostFile {
 			return "", fmt.Errorf("%w: %s is too large to check for an Agent named %s; move it, or use another project folder", ErrSessionConflict, path, id)
 		}
 	}
 	return "", nil
+}
+
+// hostFiles lists the files in dir and in all folders below it. Links can form
+// a circle, so each real folder is read once. What this user cannot read, the
+// Host cannot read either.
+func hostFiles(dir string, seen map[string]bool) []string {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil || seen[real] {
+		return nil
+	}
+	seen[real] = true
+	var files []string
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if info, err := os.Stat(path); err != nil {
+			continue
+		} else if info.IsDir() {
+			files = append(files, hostFiles(path, seen)...)
+		} else {
+			files = append(files, path)
+		}
+	}
+	return files
 }
 
 func findNamedSkill(dir, id string) string {

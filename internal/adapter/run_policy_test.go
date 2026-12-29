@@ -107,3 +107,14 @@ func TestApplyRunPolicyMissingCapabilityRefuses(t *testing.T) {
 func compatibilityReportAllowed() compatibility.Report {
 	return compatibility.Report{Decision: "allowed"}
 }
+
+func TestHostVersionAtLeast(t *testing.T) {
+	for version, want := range map[string]bool{
+		"2.1.314": true, "2.1.357 (Claude Code)": true, "claude 2.1.400": true, "2.2.0": true, "3.0": true, "2.1.314-beta.1": true,
+		"2.1.313": false, "2.1.99": false, "2.0.999": false, "1.9.400": false, "2.1": false, "2": false, "2.1.x": false, "unknown": false, "": false,
+	} {
+		if got := HostVersionAtLeast(version, 2, 1, 314); got != want {
+			t.Errorf("%q: got %v, want %v", version, got, want)
+		}
+	}
+}

@@ -16,11 +16,15 @@ func TestLocalLoadCheckClaudeSettings(t *testing.T) {
 				Content: []byte(`{"permissions":{"allow":["Read"]},"sandbox":{"enabled":true}}`),
 			}},
 		},
-		Launch: LaunchPlan{Args: []string{"--agent", "demo", "--settings", "host-config/settings.json"}},
+		Launch: LaunchPlan{Args: []string{"--agent", "demo", "--settings", "host-config/settings.json", "--strict-mcp-config", "--mcp-config", "x"}},
 	}
 	probe := ProbeResult{HostID: HostClaudeCode, Found: true, HostVersion: "1.0.0-test", Capabilities: assumedCapabilities(HostClaudeCode)}
 	if err := LoadCheck(probe, plans); err != nil {
 		t.Fatal(err)
+	}
+	plans.Launch.Args = plans.Launch.Args[:4]
+	if err := LoadCheck(probe, plans); err == nil {
+		t.Fatal("without --strict-mcp-config the project's and the user's tool servers would load")
 	}
 }
 
@@ -132,6 +136,16 @@ func TestLocalLoadCheckAntigravityRejectsBypasses(t *testing.T) {
 		{name: "duplicate role card", mut: func(p *Plans) {
 			p.Projection.Files = append(p.Projection.Files, p.Projection.Files[1])
 		}},
+		{name: "role card under a name that others use", mut: func(p *Plans) {
+			p.Projection.Files[1].RelPath = ".agents/agents/demo/agent.md"
+		}},
+		{name: "extra role card in one file", mut: func(p *Plans) {
+			p.Projection.Files = append(p.Projection.Files, ProjectionFile{
+				RelPath: ".agents/agents/other.md",
+				Class:   DestProjection,
+				Content: []byte(antigravityLoadCheckCard("other")),
+			})
+		}},
 		{name: "extra role card", mut: func(p *Plans) {
 			p.Projection.Files = append(p.Projection.Files, ProjectionFile{
 				RelPath: ".agents/agents/other/agent.md",
@@ -151,6 +165,16 @@ func TestLocalLoadCheckAntigravityRejectsBypasses(t *testing.T) {
 		}},
 		{name: "role card without the inherit line", mut: func(p *Plans) {
 			p.Projection.Files[1].Content = []byte(strings.Replace(antigravityLoadCheckCard("demo"), "inheritMcp: false\n", "", 1))
+		}},
+		{name: "web search although the network is off", mut: func(p *Plans) {
+			p.Projection.Files[0].Content = []byte(strings.Replace(string(p.Projection.Files[0].Content), `"deny":[]`, `"deny":["read_url(*)"]`, 1))
+		}},
+		{name: "new subagents although the network is off", mut: func(p *Plans) {
+			p.Projection.Files[0].Content = []byte(strings.Replace(string(p.Projection.Files[0].Content), `"deny":[]`, `"deny":["read_url(*)"]`, 1))
+			p.Projection.Files[1].Content = []byte(strings.Replace(antigravityLoadCheckCard("demo"), "  - search_web\n", "", 1))
+		}},
+		{name: "role card with half of the subagent tools", mut: func(p *Plans) {
+			p.Projection.Files[1].Content = []byte(strings.Replace(antigravityLoadCheckCard("demo"), "  - send_message\n", "", 1))
 		}},
 		{name: "role card extra tool", mut: func(p *Plans) {
 			p.Projection.Files[1].Content = []byte(strings.Replace(antigravityLoadCheckCard("demo"), "tools:\n", "tools:\n  - unknown_extra_tool\n", 1))
@@ -178,7 +202,7 @@ func antigravityLoadCheckPlans() Plans {
 					Content: []byte(`{"toolPermission":"request-review","enableTerminalSandbox":true,"allowNonWorkspaceAccess":false,"agentMode":"accept-edits","permissions":{"deny":[],"ask":["command(*)"],"allow":[]}}`),
 				},
 				{
-					RelPath: ".agents/agents/demo/agent.md",
+					RelPath: ".agents/agents/a2h-demo.md",
 					Class:   DestProjection,
 					Content: []byte(antigravityLoadCheckCard("demo")),
 				},
@@ -201,7 +225,7 @@ func codexLoadCheckLaunch(args []string) LaunchPlan {
 
 func antigravityLoadCheckCard(agentID string) string {
 	body := "---\nname: " + AntigravitySessionAgent(agentID) + "\ndescription: demo\ninheritMcp: false\ntools:\n"
-	for _, tool := range antigravityLoadCheckTools() {
+	for _, tool := range append(antigravityLoadCheckTools(), "search_web", "invoke_subagent", "send_message", "manage_subagents", "define_subagent") {
 		body += "  - " + tool + "\n"
 	}
 	return body + "---\n\n# demo\n"
@@ -338,6 +362,28 @@ func TestNativeCodexLoadCheckPassesLaunchOverrides(t *testing.T) {
 	}
 	if !strings.Contains(envText, "CODEX_HOME=") {
 		t.Fatalf("isolated CODEX_HOME missing:\n%s", envText)
+	}
+}
+
+// Kiro reports a file that it cannot use as text only, and ends with 0.
+func TestNativeKiroLoadCheck(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "kiro-cli")
+	body := "#!/bin/sh\n[ \"$1 $2 $3\" = \"agent validate --path\" ] || exit 9\ncase \"$KIRO_HOME\" in */a2h-kiro-load-*) ;; *) exit 8 ;; esac\n" +
+		"grep -q crash \"$4\" && exit 3\ngrep -q null \"$4\" && echo \"Error: Json supplied at $4 is invalid: invalid type: null\" >&2\nexit 0\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for card, want := range map[string]string{
+		`{"allowedTools":[]}`:      "",
+		`{"allowedTools":null}`:    "does not accept the agent file: invalid type: null",
+		`{"allowedTools":"crash"}`: "could not check the agent file",
+	} {
+		plans := Plans{Projection: NativeProjectionPlan{HostID: HostKiro, Files: []ProjectionFile{{RelPath: "agents/demo.json", Content: []byte(card)}}}}
+		probe := ProbeResult{HostID: HostKiro, Found: true, HostVersion: "2.21.0", Executable: script, Capabilities: CapabilitySnapshot{Dialect: DialectKiroAgentJSONV2}}
+		err := nativeLoadCheck(probe, plans)
+		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", card, err, want)
+		}
 	}
 }
 

@@ -64,9 +64,10 @@ func (a *kiroAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeRe
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, adapter.ErrNilRun
 	}
 	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP(SOPRel), adapter.SkillDir(SkillsDirRel), adapter.DestNativeHome)
-	files = adapter.AppendSessionFileHints(files, []string{SOPRel}, run, report)
+	files = adapter.AppendSessionFileHints(files, []string{SOPRel}, run, report, true)
+	files = adapter.AppendOwnFiles(files, []string{SOPRel}, run, report)
 	lp := adapter.Launch(probe, "kiro:--agent")
-	files, lp = projectKiro(run, report, files, lp, probe.Capabilities.Dialect)
+	files, lp = projectKiro(run, report, files, lp, probe.Capabilities, pctx)
 	lp.Secrets = kiroSecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
 	np := adapter.NativeProjectionPlan{HostID: adapter.HostKiro, Files: files, Layout: &adapter.DeliveryLayout{
@@ -146,6 +147,6 @@ func kiroSecurityPolicy(run *space.ResolvedAgentRun, probe adapter.ProbeResult, 
 }
 
 // Semantic only. Do not call reconcilePlansCommon here — Evaluation.Project owns that.
-func ReconcilePlans(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, _ adapter.ProjectionContext) error {
-	return reconcileSemanticKiro(run, intent, report, np, lp)
+func ReconcilePlans(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) error {
+	return reconcileSemanticKiro(run, intent, report, np, lp, pctx)
 }

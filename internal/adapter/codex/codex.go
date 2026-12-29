@@ -42,7 +42,7 @@ func Intent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapter.Cont
 	}
 	var c adapter.ControlIntent
 	c.Controls = []adapter.PlannedControl{
-		{Kind: adapter.ControlSandbox, Via: adapter.ViaProjectionFile, Rel: ConfigRel, Derivation: "codex: config.toml permissions.a2h filesystem+network"},
+		{Kind: adapter.ControlSandbox, Via: adapter.ViaProjectionFile, Rel: ConfigRel, Derivation: "codex: config.toml permission profile filesystem+network"},
 		{Kind: adapter.ControlPermissions, Via: adapter.ViaProjectionFile, Rel: ConfigRel, Derivation: "codex: config.toml default_permissions profile"},
 		{Kind: adapter.ControlApprovals, Via: adapter.ViaLaunchArg, Rel: "--ask-for-approval", Derivation: "codex: --ask-for-approval on_boundary|always|never"},
 	}
@@ -74,7 +74,7 @@ func projectCodex(run *space.ResolvedAgentRun, report compatibility.Report, file
 		}
 	}
 	if sop == "" {
-		sop = string(adapter.CopyContent(run, run.SOP)) + adapter.SessionFileHints(run, report)
+		sop = string(adapter.CopyContent(run, run.SOP)) + adapter.SessionFileHints(run, report, false)
 	}
 	sop = string(adapter.WrapNamedAgentSOP(run, []byte(sop)))
 	cfg, extras := codexConfigTOML(run, report, sop, dialect, pctx)
@@ -119,6 +119,9 @@ func projectCodex(run *space.ResolvedAgentRun, report compatibility.Report, file
 	lp.Env[EnvUserHome] = SessionUserHomeToken()
 	lp.Env[EnvHome] = UserCodexHomeToken()
 	lp.WorkingDirClass = adapter.DestWorkingDir
+	// Codex 0.180.0 ends when its window is closed or it is told to stop, but
+	// the command it runs goes on.
+	lp.LeavesCommands = true
 	return files, lp, nil
 }
 
@@ -172,6 +175,12 @@ func codexConfigTOML(run *space.ResolvedAgentRun, report compatibility.Report, s
 	b.WriteString("approval_policy = ")
 	b.WriteString(adapter.QuoteTOMLString(ApprovalFlag(run)))
 	b.WriteByte('\n')
+	// A trusted project can hand the questions to an automatic reviewer.
+	b.WriteString("approvals_reviewer = \"user\"\n")
+	if adapter.NetworkDenied(run) {
+		// Codex searches the web on its own servers, outside the sandbox.
+		b.WriteString("web_search = \"disabled\"\n")
+	}
 	if dialect == adapter.DialectCodexSandboxMode {
 		b.WriteString(codexLegacySandboxTOML(run))
 	} else {
@@ -185,10 +194,19 @@ func codexConfigTOML(run *space.ResolvedAgentRun, report compatibility.Report, s
 		b.WriteString(feature + " = false\n")
 	}
 	hooks, hookFiles := codexHooksTOML(run, report)
+	if hooks != "" {
+		// A trusted project can turn hooks off.
+		b.WriteString("hooks = true\n")
+	}
 	b.WriteString(hooks)
 	extras = append(extras, hookFiles...)
-	for _, name := range pctx.ForeignMCPServers {
-		b.WriteString("\n[mcp_servers." + adapter.QuoteTOMLString(name) + "]\nenabled = false\n")
+	b.WriteString("\n[features.code_mode]\nexcluded_tool_namespaces = [" + adapter.QuoteTOMLString(adapter.CodexWindowTools) + "]\n")
+	// Codex adds these to the entries in the user's own config.
+	for _, path := range pctx.TurnedOff {
+		b.WriteString("\n[[skills.config]]\npath = " + adapter.QuoteTOMLString(path) + "\nenabled = false\n")
+	}
+	for _, srv := range pctx.ForeignMCPServers {
+		b.WriteString(adapter.CodexOffConfig(srv))
 	}
 
 	for _, srv := range servers {
@@ -253,7 +271,10 @@ func mcpEnvVarNames(env []decode.EnvironmentBinding) []string {
 	return names
 }
 
-const codexPermissionProfileName = "a2h"
+// codexPermissionProfileName exists only for one run. Codex merges a profile
+// with the same name from the user's or a trusted project's config into this
+// one, so a fixed name would let such a file add write access.
+const codexPermissionProfileName = "a2h-" + adapter.RunIDToken
 
 // codexPermissionProfileTOML is the permission-profile model (Codex 0.138.0+).
 // It is mutually exclusive with sandbox_mode / [sandbox_workspace_write].
@@ -267,23 +288,18 @@ const codexPermissionProfileName = "a2h"
 // entry makes the system temporary folders writable, even for a read-only Agent.
 func codexPermissionProfileTOML(run *space.ResolvedAgentRun, pctx adapter.ProjectionContext) string {
 	var b strings.Builder
-	b.WriteString("\n[permissions.")
-	b.WriteString(codexPermissionProfileName)
-	b.WriteString("]\n")
+	header := "\n[permissions." + adapter.QuoteTOMLString(codexPermissionProfileName)
+	b.WriteString(header + "]\n")
 	b.WriteString("description = \"Agent2Host per-run Codex permission profile\"\n")
 	b.WriteString("extends = \":read-only\"\n")
-	b.WriteString("\n[permissions.")
-	b.WriteString(codexPermissionProfileName)
-	b.WriteString(".filesystem]\n")
+	b.WriteString(header + ".filesystem]\n")
 	b.WriteString("\":workspace_roots\" = ")
 	b.WriteString(adapter.QuoteTOMLString(codexWorkspaceFSAccess(run)))
 	b.WriteByte('\n')
 	for _, path := range codexDeniedPaths(pctx) {
 		b.WriteString(adapter.QuoteTOMLString(path) + " = \"deny\"\n")
 	}
-	b.WriteString("\n[permissions.")
-	b.WriteString(codexPermissionProfileName)
-	b.WriteString(".network]\n")
+	b.WriteString(header + ".network]\n")
 	if adapter.NetworkDenied(run) {
 		b.WriteString("enabled = false\n")
 	} else {
@@ -332,6 +348,7 @@ func codexLegacySandboxTOML(run *space.ResolvedAgentRun) string {
 	b.WriteString("sandbox_mode = ")
 	b.WriteString(adapter.QuoteTOMLString(codexSandboxFlag(run)))
 	b.WriteByte('\n')
+	b.WriteString("sandbox_workspace_write.writable_roots = []\n")
 	if adapter.NetworkDenied(run) {
 		b.WriteString("sandbox_workspace_write.network_access = false\n")
 	} else {

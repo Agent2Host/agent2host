@@ -10,17 +10,18 @@ import (
 	"github.com/agent2host/agent2host/internal/space"
 )
 
-func reconcileSemanticKiro(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan) error {
+func reconcileSemanticKiro(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) error {
 	if run == nil {
 		return fmt.Errorf("%w: nil run", adapter.ErrSemanticMismatch)
 	}
 	if got := lp.Env[EnvHome]; got != SessionHomeToken() {
 		return fmt.Errorf("%w: %s must be the per-run session home %s", adapter.ErrSemanticMismatch, EnvHome, SessionHomeToken())
 	}
-	if adapter.LaunchArgPresent(lp.Args, "--agent") {
-		if agent, ok := adapter.LaunchArgValue(lp.Args, "--agent"); !ok || agent != run.AgentID {
-			return fmt.Errorf("%w: --agent must select %q", adapter.ErrSemanticMismatch, run.AgentID)
-		}
+	if agent, ok := adapter.LaunchArgValue(lp.Args, "--agent"); !ok || agent != run.AgentID {
+		return fmt.Errorf("%w: --agent must select %q", adapter.ErrSemanticMismatch, run.AgentID)
+	}
+	if engine, _ := adapter.LaunchArgValue(lp.Args, adapter.KiroEngineFlag); pctx.PipedInput && engine == "v2" {
+		return fmt.Errorf("%w: without a terminal, engine v2 would start the project's own tool servers", adapter.ErrSemanticMismatch)
 	}
 	agentRel := AgentsDirRel + "/" + run.AgentID + ".json"
 	if intent.Has(adapter.ControlPermissions) || intent.Has(adapter.ControlApprovals) || intent.Has(adapter.ControlMCP) {
@@ -113,18 +114,18 @@ func reconcileKiroToolsSettings(run *space.ResolvedAgentRun, doc map[string]any)
 	if string(gotRaw) != string(want) {
 		return fmt.Errorf("%w: kiro toolsSettings do not match approval synthesis", adapter.ErrSemanticMismatch)
 	}
-	// Writes in the project run without asking only while the guard is there.
-	guard, wantGuard := kiroGuardHook(run)
+	// Without these checks, writes in the project would not be limited to it, and
+	// Kiro would only ask about tools that the Agent must not use.
 	events, _ := doc["hooks"].(map[string]any)
 	list, _ := events["preToolUse"].([]any)
-	found := 0
-	for _, entry := range list {
-		if reflect.DeepEqual(entry, guard) {
-			found++
+	var guards []any
+	for _, raw := range list {
+		if entry, _ := raw.(map[string]any); entry["matcher"] != nil {
+			guards = append(guards, raw)
 		}
 	}
-	if wantGuard && found != 1 {
-		return fmt.Errorf("%w: kiro agent must carry the write guard once", adapter.ErrSemanticMismatch)
+	if !reflect.DeepEqual(guards, kiroGuardHooks(run)) {
+		return fmt.Errorf("%w: kiro agent must carry each of Agent2Host's own checks once", adapter.ErrSemanticMismatch)
 	}
 	return nil
 }

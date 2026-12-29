@@ -70,6 +70,12 @@ func FSWriteAllowed(run *space.ResolvedAgentRun) bool {
 	return fsScopeAllowsWorkingDir(run.Permissions.Filesystem.Write)
 }
 
+// HasLimits reports whether the Agent may do less than another session of the
+// user could do for it. Such an Agent must not send messages to other sessions.
+func HasLimits(run *space.ResolvedAgentRun) bool {
+	return NetworkDenied(run) || !FSReadAllowed(run) || !FSWriteAllowed(run) || ShellExecuteDeclared(run) == "always"
+}
+
 func NetworkDenied(run *space.ResolvedAgentRun) bool {
 	if run == nil || run.Permissions == nil || run.Permissions.Network == nil || run.Permissions.Network.Default == nil {
 		return true

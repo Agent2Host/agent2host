@@ -21,21 +21,33 @@ func AntigravitySettingsLaunchPath() string {
 	return PrivateToken + "/" + AntigravitySettingsRel
 }
 
-// AntigravityAgentCardRel is the projected role card path for one Agent.
+// AntigravityAgentCardRel is the projected role card path for one Agent. An
+// "exclude" list in any agents.json hides roles by the name of their file or
+// folder, also this one, so the name is one that nobody else uses.
 func AntigravityAgentCardRel(agentID string) string {
-	return ".agents/agents/" + agentID + "/agent.md"
+	return ".agents/agents/a2h-" + agentID + ".md"
 }
 
-// IsAntigravityRoleCardRel reports whether rel is an actual Antigravity role
-// card. Ordinary files named agent.md under contexts/ or mcp/ are not cards.
+// IsAntigravityRoleCardRel reports whether Antigravity CLI would read rel as a
+// role: a Markdown file in the agents folder, or agent.md in a folder there.
 func IsAntigravityRoleCardRel(rel string) bool {
-	const prefix = ".agents/agents/"
-	const suffix = "/agent.md"
-	if !strings.HasPrefix(rel, prefix) || !strings.HasSuffix(rel, suffix) {
+	name, ok := strings.CutPrefix(rel, ".agents/agents/")
+	if !ok || !strings.HasSuffix(name, ".md") {
 		return false
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(rel, prefix), suffix)
-	return id != "" && !strings.Contains(id, "/")
+	folder, file, nested := strings.Cut(name, "/")
+	return !nested || folder != "" && file == "agent.md"
+}
+
+// AntigravityOffersSubagents reports whether the planned role card lets the
+// Agent start subagents.
+func AntigravityOffersSubagents(np NativeProjectionPlan) bool {
+	for _, f := range np.Files {
+		if IsAntigravityRoleCardRel(f.RelPath) && StringSetContains(frontmatter(string(f.Content)), "  - invoke_subagent") {
+			return true
+		}
+	}
+	return false
 }
 
 // AntigravitySessionAgent is the name of the role for one run. Antigravity CLI

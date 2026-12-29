@@ -35,7 +35,7 @@ func answerCodexList(args []string) int {
 	servers, _ := adapter.TOMLTable(doc, "mcp_servers")
 	for name, raw := range servers {
 		entry := raw.(map[string]any)
-		on := entry["command"] != nil
+		on := entry["enabled"] != false
 		entry["type"] = "stdio"
 		list = append(list, map[string]any{"name": name, "enabled": on, "transport": entry})
 	}
@@ -50,11 +50,11 @@ func stubHostPath(file string) (string, error) {
 	return "/opt/" + file, nil
 }
 
-// stubHostScript is a Host that also lists its tool servers when asked.
+// stubHostScript is a Host that also lists its tool servers or plugins when asked.
 func stubHostScript(body string) string {
 	exe, err := os.Executable()
 	if err != nil {
 		panic(err)
 	}
-	return "#!/bin/sh\ncase \"$*\" in *\"mcp list --json\") exec '" + exe + "' \"$@\" ;; esac\n" + body + "\n"
+	return "#!/bin/sh\ncase \"$*\" in *\"mcp list --json\") exec '" + exe + "' \"$@\" ;; \"plugin list --json\") echo '[]'; exit ;; esac\n" + body + "\n"
 }

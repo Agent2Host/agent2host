@@ -311,7 +311,7 @@ func TestClaudeSettingsDenyShellWritesForReadOnlyAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		deny := doc.Sandbox.Filesystem.DenyWrite
-		if writable != (len(deny) == 0) || (!writable && deny[0] != adapter.WorkingDirToken) {
+		if !adapter.StringSetContains(deny, adapter.WorkspaceToken) || adapter.StringSetContains(deny, adapter.WorkingDirToken) == writable {
 			t.Errorf("writable=%v denyWrite=%v", writable, deny)
 		}
 	}
@@ -370,8 +370,8 @@ func TestRequiredReservedEnvironmentIsRefusedBeforeLaunch(t *testing.T) {
 // there, and the result was deleted with the session.
 func TestSessionsKnowWhichFolderIsTheProject(t *testing.T) {
 	for host, card := range map[string]string{
-		adapter.HostClaudeCode:     ".claude/agents/example-agent.md",
-		adapter.HostAntigravityCLI: ".agents/agents/example-agent/agent.md",
+		adapter.HostClaudeCode:     ".claude/agents/a2h-example-agent.md",
+		adapter.HostAntigravityCLI: ".agents/agents/a2h-example-agent.md",
 	} {
 		run := withNetworkAllow(sampleRun(false, false))
 		files := mustPlans(t, host, run).Plans.Projection.Files

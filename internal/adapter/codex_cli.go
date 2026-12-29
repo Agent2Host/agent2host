@@ -106,6 +106,9 @@ func tomlInlineKey(key string) string {
 }
 
 func tomlKeyNeedsQuotes(key string) bool {
+	// Runtime fills in the run id, which is letters and digits. Codex does not
+	// understand quotes in a dotted -c key.
+	key = strings.ReplaceAll(key, RunIDToken, "0")
 	if key == "" {
 		return true
 	}

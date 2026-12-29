@@ -348,7 +348,11 @@ func checkMCPDelivery(run *space.ResolvedAgentRun, report compatibility.Report, 
 		}
 		var tools, env []string
 		for _, t := range srv.Tools {
-			tools = append(tools, t.Name)
+			name := t.Name
+			if hostID == HostClaudeCode {
+				name = strings.TrimPrefix(ClaudeToolName(id, name), "mcp__"+id+"__")
+			}
+			tools = append(tools, name)
 		}
 		for _, e := range srv.Environment {
 			env = append(env, e.ValueFrom.Environment)

@@ -46,6 +46,8 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 	}
 	// Shown with --json too: these are limits the user accepts by starting.
 	printHostLimitNotices(opts.Stderr, opts.Host, opts.Run, ev.Report)
+	printStartQuestionNotice(opts.Stderr, opts.Host, opts.TTY, ev.Report)
+	printSessionNotices(opts.Stderr, ev.Notices)
 	acc, err := ConfirmWarnings(ev.Report, opts.AcceptWarnings, opts.TTY, opts.Stdin, opts.Stderr)
 	if err != nil {
 		return nil, ev.Report, err

@@ -327,6 +327,48 @@ func assertNoRunDirs(t *testing.T, home string) {
 	}
 }
 
+// Without a terminal, Kiro's engine v2 first opens the default agent, which
+// starts the project's own tool servers.
+func TestCLIRunKiroEngineFollowsTheInput(t *testing.T) {
+	home, _ := registerLaunchRun(t)
+	stub := filepath.Join(t.TempDir(), "kiro-cli")
+	if err := os.WriteFile(stub, []byte(stubHostScript(`echo "args: $*"`)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	restore := cli.SetCheckHostsForTest(committed.New(
+		func(string) (string, error) { return stub, nil },
+		func(string) (string, error) { return "1.0.0-test", nil },
+	))
+	defer restore()
+	for terminal, engine := range map[bool]string{true: "v2", false: "v1"} {
+		reset := cli.SetStdinTTYForTest(terminal)
+		var out, errb bytes.Buffer
+		code := cli.Main([]string{"a2h", "--home", home, "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "kiro"}, &out, &errb)
+		reset()
+		if want := "args: chat --agent-engine " + engine + " --agent plain-agent\n"; code != cli.ExitOK || !strings.Contains(out.String(), want) {
+			t.Errorf("terminal=%v: exit %d, want %q:\n%s%s", terminal, code, want, out.String(), errb.String())
+		}
+	}
+}
+
+func TestCLIRunExplainsClaudeStartQuestion(t *testing.T) {
+	home, stub := registerLaunchRun(t)
+	restore := cli.SetCheckHostsForTest(committed.New(
+		func(string) (string, error) { return stub, nil },
+		func(string) (string, error) { return "1.0.0-test", nil },
+	))
+	defer restore()
+	for _, terminal := range []bool{true, false} {
+		reset := cli.SetStdinTTYForTest(terminal)
+		var out, errb bytes.Buffer
+		code := cli.Main([]string{"a2h", "--home", home, "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "claude-code"}, &out, &errb)
+		reset()
+		if got := strings.Contains(errb.String(), "Claude Code may ask about a new directory"); code != cli.ExitOK || got != terminal {
+			t.Errorf("terminal=%v: exit %d, notice=%v: %s", terminal, code, got, errb.String())
+		}
+	}
+}
+
 func registerLaunchRun(t *testing.T) (home, stub string) {
 	t.Helper()
 	src := t.TempDir()

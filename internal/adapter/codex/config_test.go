@@ -62,7 +62,7 @@ func TestGeneratedCodexOverridesKeepFilesystemPermissions(t *testing.T) {
 	if strings.Contains(joined, `.filesystem."`) {
 		t.Fatalf("generated -c args still use quoted dotted filesystem keys:\n%s", joined)
 	}
-	if !strings.Contains(joined, "permissions.a2h.filesystem={") || !strings.Contains(joined, `":workspace_roots"="write"`) || !strings.Contains(joined, `/.ssh/**"="deny"`) {
+	if !strings.Contains(joined, "permissions."+codexPermissionProfileName+".filesystem={") || !strings.Contains(joined, `":workspace_roots"="write"`) || !strings.Contains(joined, `/.ssh/**"="deny"`) {
 		t.Fatalf("generated filesystem permissions missing from -c inline table:\n%s", joined)
 	}
 }
@@ -157,5 +157,50 @@ func TestCodexReadOnlyPackedFilesKeepOriginalPermissions(t *testing.T) {
 	}
 	if err := checkCodexProjectedConfig(run, cfg, adapter.ProjectionContext{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCodexTurnsOffExactlyTheOtherSkills(t *testing.T) {
+	run := testRun()
+	for _, off := range [][]string{nil, {"/a/one/SKILL.md"}, {"/a/one/SKILL.md", `/b/with "quotes"/SKILL.md`}} {
+		pctx := adapter.ProjectionContext{TurnedOff: off}
+		body, _ := codexConfigTOML(run, compatibility.Report{}, "# sop\n", "", pctx)
+		if err := checkCodexSessionScope(run, compatibility.Report{}, body, pctx); err != nil {
+			t.Fatal(err)
+		}
+		overrides, err := CodexConfigCLIOverrides(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		for _, arg := range overrides {
+			if strings.HasPrefix(arg, "skills.") {
+				got = arg
+			}
+		}
+		want := ""
+		if len(off) > 0 {
+			want = `skills.config=[{enabled=false,path="/a/one/SKILL.md"}`
+			if len(off) > 1 {
+				want += `,{enabled=false,path="/b/with \"quotes\"/SKILL.md"}`
+			}
+			want += "]"
+		}
+		if got != want {
+			t.Errorf("%v: launch argument %s, want %s", off, got, want)
+		}
+		for name, extra := range map[string]string{
+			"one more":      "\n[[skills.config]]\npath = \"/c/SKILL.md\"\nenabled = false\n",
+			"turned on":     "\n[[skills.config]]\npath = \"/a/one/SKILL.md\"\nenabled = true\n",
+			"by its name":   "\n[[skills.config]]\nname = \"one\"\nenabled = false\n",
+			"without a yes": "\n[[skills.config]]\npath = \"/a/one/SKILL.md\"\n",
+		} {
+			if err := checkCodexSessionScope(run, compatibility.Report{}, append(append([]byte{}, body...), extra...), pctx); err == nil {
+				t.Errorf("%v, %s: want an error", off, name)
+			}
+		}
+		if err := checkCodexSessionScope(run, compatibility.Report{}, body, adapter.ProjectionContext{TurnedOff: append([]string{"/new/SKILL.md"}, off...)}); err == nil {
+			t.Errorf("%v: a missing entry must be an error", off)
+		}
 	}
 }

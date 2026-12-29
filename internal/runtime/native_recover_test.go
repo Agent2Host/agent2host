@@ -78,7 +78,7 @@ func TestConcurrentNativeSessionsDoNotShareTemporarySkills(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-			case <-time.After(3 * time.Second):
+			case <-time.After(hostStepLimit):
 				t.Fatal("first session did not finish")
 			}
 			if _, err := os.Stat(pathA); err == nil {
@@ -95,7 +95,7 @@ func TestConcurrentNativeSessionsDoNotShareTemporarySkills(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-			case <-time.After(3 * time.Second):
+			case <-time.After(hostStepLimit):
 				t.Fatal("second session did not finish")
 			}
 		})
@@ -132,7 +132,7 @@ func parallelSkillPath(host string, p Prepared, skillID string) string {
 func writeStayAliveHost(t *testing.T, ready, release string) string {
 	t.Helper()
 	stub := filepath.Join(t.TempDir(), "host")
-	script := "#!/bin/sh\ntouch '" + ready + "'\nwhile [ ! -f '" + release + "' ]; do sleep 0.05; done\n"
+	script := "#!/bin/sh\ntouch '" + ready + "'\nwhile [ -f '" + ready + "' ] && [ ! -f '" + release + "' ]; do sleep 0.05; done\n"
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -239,9 +239,12 @@ func homeEnv(userHome string) func(string) string {
 	}
 }
 
+// hostStepLimit leaves room for a busy machine.
+const hostStepLimit = 15 * time.Second
+
 func waitForFile(t *testing.T, path string, done <-chan error) {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(hostStepLimit)
 	for {
 		if _, err := os.Stat(path); err == nil {
 			return

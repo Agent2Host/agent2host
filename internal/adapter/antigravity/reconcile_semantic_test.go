@@ -154,7 +154,7 @@ func TestReconcileAntigravityRejectsProjectionFileAndCardDrift(t *testing.T) {
 			p.Files = append(p.Files, adapter.ProjectionFile{
 				RelPath: AgentCardRel("other-agent"),
 				Class:   adapter.DestProjection,
-				Content: antigravityAgentCard(&space.ResolvedAgentRun{AgentID: "other-agent", Description: "other"}, report),
+				Content: antigravityAgentCard(&space.ResolvedAgentRun{AgentID: "other-agent", Description: "other"}, report, adapter.ProjectionContext{}),
 			})
 		}},
 		{name: "role card name mismatch", mut: func(p *adapter.NativeProjectionPlan) {
@@ -232,12 +232,13 @@ func antigravityReconcileFixture(t *testing.T) (*space.ResolvedAgentRun, adapter
 	}
 	probe := adapter.ProbeResult{Found: true}
 	intent := antigravityIntent(run, probe)
-	settings, _, _ := antigravityHostFiles(run, compatibility.Report{})
+	settings, hooks, _ := antigravityHostFiles(run, compatibility.Report{})
 	np := adapter.NativeProjectionPlan{
 		HostID: adapter.HostAntigravityCLI,
 		Files: []adapter.ProjectionFile{
 			{RelPath: SettingsRel, Class: adapter.DestHostPrivate, Content: settings},
-			antigravityCardFile(run, compatibility.Report{}),
+			antigravityCardFile(run, compatibility.Report{}, adapter.ProjectionContext{}),
+			{RelPath: HooksRel, Class: adapter.DestProjection, Content: hooks},
 		},
 	}
 	_, lp := projectAntigravity(run, compatibility.Report{}, nil, adapter.LaunchPlan{})
@@ -296,4 +297,102 @@ func containsJSONString(raw []byte, want string) bool {
 		}
 	}
 	return false
+}
+
+// An allow rule for every command would also approve one that asks to leave the
+// terminal sandbox.
+func TestCommandsRunUnaskedOnlyInsideTheSandbox(t *testing.T) {
+	for shell, preset := range map[string]string{"never": "proceed-in-sandbox", "on_boundary": "request-review", "always": "request-review", "": "request-review"} {
+		run, intent, report, np, lp := antigravityReconcileFixture(t)
+		run.Approvals = nil
+		if shell != "" {
+			run.Approvals = &decode.Approvals{ShellExecute: &shell}
+		}
+		settings, _, _ := antigravityHostFiles(run, report)
+		var set ProjectedSettings
+		if err := json.Unmarshal(settings, &set); err != nil {
+			t.Fatal(err)
+		}
+		if set.ToolPermission != preset || !set.EnableTerminalSandbox {
+			t.Errorf("%q: preset %q, sandbox %v", shell, set.ToolPermission, set.EnableTerminalSandbox)
+		}
+		for _, rule := range set.Permissions.Allow {
+			if strings.HasPrefix(rule, "command(") {
+				t.Errorf("%q: commands may leave the sandbox: %v", shell, set.Permissions.Allow)
+			}
+		}
+		asks := shell != "never"
+		if adapter.StringSetContains(set.Permissions.Ask, "command(*)") != asks {
+			t.Errorf("%q: ask %v", shell, set.Permissions.Ask)
+		}
+		check := func(content []byte) error {
+			changed := np
+			changed.Files = append([]adapter.ProjectionFile{}, np.Files...)
+			for i, f := range changed.Files {
+				if f.RelPath == SettingsRel {
+					changed.Files[i].Content = content
+				}
+			}
+			return ReconcilePlans(run, intent, report, changed, lp, adapter.ProjectionContext{})
+		}
+		if err := check(settings); err != nil {
+			t.Errorf("%q: generated settings refused: %v", shell, err)
+		}
+		other := map[string]string{"proceed-in-sandbox": "request-review", "request-review": "proceed-in-sandbox"}[preset]
+		if err := check([]byte(strings.Replace(string(settings), preset, other, 1))); !errors.Is(err, adapter.ErrSemanticMismatch) {
+			t.Errorf("%q: preset %s accepted: %v", shell, other, err)
+		}
+		if err := check([]byte(strings.Replace(string(settings), `"allow": []`, `"allow": ["command(*)"]`, 1))); !errors.Is(err, adapter.ErrSemanticMismatch) {
+			t.Errorf("%q: command(*) accepted: %v", shell, err)
+		}
+	}
+}
+
+func TestMessagesOfAnAgentWithLimitsStayInItsSession(t *testing.T) {
+	run, intent, report, np, lp := antigravityReconcileFixture(t)
+	files := func(change func(map[string]any)) adapter.NativeProjectionPlan {
+		out := np
+		out.Files = append([]adapter.ProjectionFile{}, np.Files...)
+		for i, f := range out.Files {
+			if f.RelPath != HooksRel {
+				continue
+			}
+			doc := map[string]any{}
+			if err := json.Unmarshal(f.Content, &doc); err != nil {
+				t.Fatal(err)
+			}
+			change(doc)
+			out.Files[i].Content, _ = json.Marshal(doc)
+		}
+		return out
+	}
+	guard := func(doc map[string]any) map[string]any {
+		entry, ok := doc[adapter.AntigravityMessageHook].(map[string]any)
+		if !ok {
+			t.Fatalf("no message check in %v", doc)
+		}
+		return entry
+	}
+	for name, change := range map[string]func(map[string]any){
+		"as projected":   func(map[string]any) {},
+		"missing":        func(doc map[string]any) { delete(doc, adapter.AntigravityMessageHook) },
+		"turned off":     func(doc map[string]any) { guard(doc)["enabled"] = false },
+		"other tool":     func(doc map[string]any) { guard(doc)["PreToolUse"].([]any)[0].(map[string]any)["matcher"] = "x" },
+		"no start event": func(doc map[string]any) { delete(guard(doc), "SessionStart") },
+	} {
+		err := ReconcilePlans(run, intent, report, files(change), lp, adapter.ProjectionContext{})
+		if errors.Is(err, adapter.ErrSemanticMismatch) == (name == "as projected") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// Without limits the tool stays as Antigravity CLI ships it.
+	read, allow, shell := []string{"working_directory"}, "allow", "never"
+	run.Permissions = &decode.Permissions{
+		Filesystem: &decode.FilesystemPermissions{Read: &read, Write: &read}, Network: &decode.NetworkPermissions{Default: &allow},
+	}
+	run.Approvals = &decode.Approvals{ShellExecute: &shell}
+	if hooks, _ := antigravityHooks(run, report); len(hooks) != 0 {
+		t.Errorf("an Agent without limits needs no message check: %v", hooks)
+	}
 }

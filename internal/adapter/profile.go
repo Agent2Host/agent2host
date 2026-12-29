@@ -56,10 +56,11 @@ func Assess(run *space.ResolvedAgentRun, probe ProbeResult, p Profile, intent Co
 		a.SOP.AppliesFromTurnOne = nil
 	}
 
+	badSkills, badTools := hostNameProblems(probe.HostID, run)
 	for _, sk := range run.Skills {
 		sup := p.SkillSupport
 		conf := "documented"
-		if !probe.Found {
+		if !probe.Found || badSkills[sk.ID] != "" {
 			sup, conf = "unsupported", "documented"
 		}
 		a.Skills = append(a.Skills, compatibility.SkillAssess{
@@ -114,7 +115,7 @@ func Assess(run *space.ResolvedAgentRun, probe ProbeResult, p Profile, intent Co
 				req = *tool.Required
 			}
 			sup := p.MCPSupport
-			if !probe.Found {
+			if !probe.Found || badTools[[2]string{sid, tool.Name}] != "" {
 				sup = "unsupported"
 			}
 			inv := probe.Found

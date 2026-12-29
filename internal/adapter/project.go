@@ -6,6 +6,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/agent2host/agent2host/internal/compatibility"
 	"github.com/agent2host/agent2host/internal/source/decode"
@@ -263,29 +265,30 @@ func hasYAMLFrontmatter(body []byte) bool {
 	return strings.Contains(rest, "\n---")
 }
 
+// YAMLScalar writes one text value for a role or Skill file. A Host that cannot
+// read such a file ignores it, so anything but plain words is quoted: YAML reads
+// "- x" as a list and 123 as a number.
 func YAMLScalar(s string) string {
-	if s == "" {
-		return `""`
-	}
-	need := strings.ContainsAny(s, ":#{}[]&*!|>'\"%@`,") ||
-		strings.ContainsAny(s, "\n\r\t") ||
-		strings.HasPrefix(s, " ") ||
-		strings.HasSuffix(s, " ") ||
-		s == "true" || s == "false" || s == "null" || s == "yes" || s == "no"
-	if !need {
+	odd := func(r rune) bool { return !unicode.IsPrint(r) }
+	switch first, _ := utf8.DecodeRuneInString(s); {
+	case !unicode.IsLetter(first), strings.HasSuffix(s, " "), strings.ContainsFunc(s, odd), strings.ContainsAny(s, ":#{}[]&*!|>'\"%@`,"):
+	case StringSetContains([]string{"true", "false", "null", "yes", "no", "on", "off", "y", "n"}, strings.ToLower(s)):
+	default:
 		return s
 	}
 	var b strings.Builder
 	b.WriteByte('"')
 	for _, r := range s {
-		switch r {
-		case '\\', '"':
+		switch {
+		case r == '\\', r == '"':
 			b.WriteByte('\\')
 			b.WriteRune(r)
-		case '\n':
+		case r == '\n':
 			b.WriteString(`\n`)
-		case '\r':
+		case r == '\r':
 			// drop CR in folded scalars
+		case odd(r) && r <= 0xffff:
+			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
 			b.WriteRune(r)
 		}
@@ -351,10 +354,15 @@ func projectOutputSchema(run *space.ResolvedAgentRun, report compatibility.Repor
 // the declared loading mode; Agent2Host delivers the files and does not claim
 // the Host delays loading. Output schema text is a format requirement, not
 // Host-enforced validation.
-func SessionFileHints(run *space.ResolvedAgentRun, report compatibility.Report) string {
+//
+// textFollows is for a Host that gets the text of these files from
+// AppendOwnFiles when the Agent has no read access. A small model that is told
+// to read a file there says that it cannot, although it has the text.
+func SessionFileHints(run *space.ResolvedAgentRun, report compatibility.Report, textFollows bool) string {
 	if run == nil {
 		return ""
 	}
+	textFollows = textFollows && !FSReadAllowed(run)
 	var b strings.Builder
 	keep := IncludedContexts(report)
 	evalCtx := len(report.Capabilities.Context.Items) > 0
@@ -370,7 +378,11 @@ func SessionFileHints(run *space.ResolvedAgentRun, report compatibility.Report) 
 	}
 	sort.Strings(ctxPaths)
 	if len(ctxPaths) > 0 {
-		b.WriteString("\n\nReference files for this agent are stored outside the project folder. Read them when the task needs them:\n")
+		if textFollows {
+			b.WriteString("\n\nReference files for this agent. Their text is part of the agent's instructions, so there is no need to open them:\n")
+		} else {
+			b.WriteString("\n\nReference files for this agent are stored outside the project folder. Read them when the task needs them:\n")
+		}
 		for _, p := range ctxPaths {
 			b.WriteString("- ")
 			b.WriteString(WorkspaceToken)
@@ -384,14 +396,66 @@ func SessionFileHints(run *space.ResolvedAgentRun, report compatibility.Report) 
 		b.WriteString(WorkspaceToken)
 		b.WriteByte('/')
 		b.WriteString(schema)
+		if textFollows {
+			b.WriteString(". Its text is part of the agent's instructions")
+		}
 		b.WriteString(".\n")
 	}
 	return b.String()
 }
 
+// ownFilesText is the text of the Agent's own reference files and Skills, for an
+// Agent without read access. That limit is about the user's files, but a Host
+// turns its reading tools off as a whole.
+func ownFilesText(run *space.ResolvedAgentRun, report compatibility.Report) string {
+	if run == nil || FSReadAllowed(run) {
+		return ""
+	}
+	var b strings.Builder
+	seen := map[string]bool{}
+	add := func(name string, text []byte) {
+		if len(text) > 0 && !seen[name] && utf8.Valid(text) {
+			seen[name] = true
+			b.WriteString("\n\n## " + name + "\n\n" + strings.TrimSpace(string(text)))
+		}
+	}
+	keep := IncludedContexts(report)
+	for _, ctx := range run.Contexts {
+		if keep[ctx.Path] {
+			add(ctx.Path, run.Content[ctx.Path])
+		}
+	}
+	if schema := includedOutputSchema(run, report); schema != "" {
+		add(schema, run.Content[schema])
+	}
+	skills := IncludedSkills(report)
+	for _, sk := range run.Skills {
+		if skills[sk.ID] {
+			add("Skill "+sk.ID, skillDoc(run, sk.ID))
+			for _, ctx := range sk.Contexts {
+				add(ctx, run.Content[ctx])
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "\n\nThis agent has no read access. The text of its own files and Skills follows. Answer from this text." + b.String() + "\n"
+}
+
 // AppendSessionFileHints adds workspace path hints to the named SOP files.
-func AppendSessionFileHints(files []ProjectionFile, rels []string, run *space.ResolvedAgentRun, report compatibility.Report) []ProjectionFile {
-	hints := SessionFileHints(run, report)
+func AppendSessionFileHints(files []ProjectionFile, rels []string, run *space.ResolvedAgentRun, report compatibility.Report, textFollows bool) []ProjectionFile {
+	return appendText(files, rels, SessionFileHints(run, report, textFollows))
+}
+
+// AppendOwnFiles adds the text of the Agent's own files to the named SOP files
+// when the Agent has no read access. Codex does not need it: it reads those
+// files with the shell, and its instructions go on the command line.
+func AppendOwnFiles(files []ProjectionFile, rels []string, run *space.ResolvedAgentRun, report compatibility.Report) []ProjectionFile {
+	return appendText(files, rels, ownFilesText(run, report))
+}
+
+func appendText(files []ProjectionFile, rels []string, hints string) []ProjectionFile {
 	if hints == "" {
 		return files
 	}

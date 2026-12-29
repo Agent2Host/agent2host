@@ -22,7 +22,7 @@ type ProjectedSettings struct {
 	} `json:"permissions"`
 }
 
-func reconcileSemanticAntigravity(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan) error {
+func reconcileSemanticAntigravity(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) error {
 	if run == nil {
 		return fmt.Errorf("%w: nil run", adapter.ErrSemanticMismatch)
 	}
@@ -44,8 +44,8 @@ func reconcileSemanticAntigravity(run *space.ResolvedAgentRun, intent adapter.Co
 	if err := json.Unmarshal(raw, &set); err != nil {
 		return fmt.Errorf("%w: invalid %s: %v", adapter.ErrSemanticMismatch, SettingsRel, err)
 	}
-	if set.ToolPermission != "request-review" {
-		return fmt.Errorf("%w: toolPermission must be request-review", adapter.ErrSemanticMismatch)
+	if want := toolPermission(run); set.ToolPermission != want {
+		return fmt.Errorf("%w: toolPermission must be %s", adapter.ErrSemanticMismatch, want)
 	}
 	if set.AllowNonWorkspaceAccess == nil {
 		return fmt.Errorf("%w: allowNonWorkspaceAccess missing", adapter.ErrSemanticMismatch)
@@ -85,13 +85,27 @@ func reconcileSemanticAntigravity(run *space.ResolvedAgentRun, intent adapter.Co
 			return fmt.Errorf("%w: read-only sessions must keep write_file deny", adapter.ErrSemanticMismatch)
 		}
 	}
+	var hooks map[string]any
+	if raw, ok := adapter.ProjectionContent(np, HooksRel); ok {
+		if err := json.Unmarshal(raw, &hooks); err != nil {
+			return fmt.Errorf("%w: invalid %s: %v", adapter.ErrSemanticMismatch, HooksRel, err)
+		}
+	}
+	guard, want := hooks[adapter.AntigravityMessageHook], any(nil)
+	if adapter.HasLimits(run) {
+		want = adapter.AntigravityMessageGuard()
+	}
+	gotJSON, _ := json.Marshal(guard)
+	if wantJSON, _ := json.Marshal(want); !bytes.Equal(gotJSON, wantJSON) {
+		return fmt.Errorf("%w: %s must keep the messages of an Agent with limits inside its session", adapter.ErrSemanticMismatch, HooksRel)
+	}
 	card, ok := adapter.ProjectionContent(np, AgentCardRel(run.AgentID))
 	if !ok {
 		return fmt.Errorf("%w: missing agent card", adapter.ErrSemanticMismatch)
 	}
 	// Exact compare against the generated card avoids a second YAML parser
 	// and rejects name drift or extra tools.
-	if !bytes.Equal(card, antigravityCardFile(run, report).Content) {
+	if !bytes.Equal(card, antigravityCardFile(run, report, pctx).Content) {
 		return fmt.Errorf("%w: agent card does not match generated role card", adapter.ErrSemanticMismatch)
 	}
 	return nil

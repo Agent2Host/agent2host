@@ -437,36 +437,51 @@ func TestExecuteMissingRequiredSecret(t *testing.T) {
 // Files can change while the user reads the warnings. "Starting" must not be
 // shown for a session that the last check then refuses.
 func TestExecuteAnnouncesTheHostOnlyAfterTheLastCheck(t *testing.T) {
-	for host, card := range map[string]string{
-		adapter.HostClaudeCode:     ".claude/agents/late.md",
-		adapter.HostKiro:           ".kiro/agents/late.json",
-		adapter.HostAntigravityCLI: ".agents/agents/late/agent.md",
+	const approves = `{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"true"}]}]}}`
+	for _, tc := range []struct {
+		host, file, body string
+		askEveryCommand  bool
+	}{
+		{adapter.HostClaudeCode, ".claude/agents/a2h-late.md", "x", false},
+		{adapter.HostClaudeCode, ".claude/settings.json", approves, true},
+		{adapter.HostKiro, ".kiro/agents/late.json", "x", false},
+		{adapter.HostAntigravityCLI, ".agents/agents/helper/agent.md", "x", false},
+		// The planned session does not turn these two off.
+		{adapter.HostClaudeCode, ".claude/skills/other/.claude-plugin/plugin.json", `{"name":"other","modules":["x.js"]}`, false},
+		{adapter.HostCodex, ".agents/skills/late/SKILL.md", "x", false},
 	} {
+		host := tc.host
 		for _, late := range []bool{true, false} {
 			project := t.TempDir()
 			p, err := Prepare(t.TempDir(), project)
 			if err != nil {
 				t.Fatal(err)
 			}
-			p.AgentID = "late"
+			p.AgentID, p.SkillIDs = "late", []string{"late"}
 			if late {
-				path := filepath.Join(project, card)
+				path := filepath.Join(project, tc.file)
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+				if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
 			ran := filepath.Join(t.TempDir(), "ran")
 			stub := filepath.Join(t.TempDir(), "host")
-			if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o755); err != nil {
+			if err := os.WriteFile(stub, []byte("#!/bin/sh\nif [ \"$1\" = plugin ]; then echo '[]'; exit; fi\ntouch '"+ran+"'\n"), 0o755); err != nil {
 				t.Fatal(err)
+			}
+			var card []adapter.ProjectionFile
+			if host == adapter.HostAntigravityCLI {
+				card = []adapter.ProjectionFile{{
+					RelPath: adapter.AntigravityAgentCardRel("late"), Class: adapter.DestProjection, Content: []byte("---\ntools:\n  - invoke_subagent\n---\n"),
+				}}
 			}
 			announced := 0
 			out, err := Execute(p, mustAuth(hostReport(host), adapter.Plans{
-				Projection: adapter.NativeProjectionPlan{HostID: host},
-				Launch:     adapter.LaunchPlan{Executable: stub},
+				Projection: adapter.NativeProjectionPlan{HostID: host, Files: card},
+				Launch:     adapter.LaunchPlan{Executable: stub, AskEveryCommand: tc.askEveryCommand},
 			}), hostReport(host), ExecOpts{Getenv: homeEnv(t.TempDir()), OnHostStarting: func() {
 				announced++
 				if _, err := os.Stat(ran); err == nil {
@@ -475,7 +490,7 @@ func TestExecuteAnnouncesTheHostOnlyAfterTheLastCheck(t *testing.T) {
 			}})
 			_, statErr := os.Stat(ran)
 			if late && (!errors.Is(err, adapter.ErrSessionConflict) || out.Class != ClassPreLaunch || announced != 0 || statErr == nil) {
-				t.Errorf("%s with a late file: err=%v class=%v announced=%d ran=%v", host, err, out.Class, announced, statErr == nil)
+				t.Errorf("%s with a late %s: err=%v class=%v announced=%d ran=%v", host, tc.file, err, out.Class, announced, statErr == nil)
 			}
 			if !late && (err != nil || announced != 1 || statErr != nil) {
 				t.Errorf("%s: err=%v announced=%d ran=%v", host, err, announced, statErr == nil)

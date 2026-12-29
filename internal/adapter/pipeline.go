@@ -16,6 +16,7 @@ type Outcome struct {
 	Plans        *Plans
 	Probe        ProbeResult
 	RefuseReason string
+	Notices      []string
 }
 
 // Evaluation is the pipeline stopped before Project. Execute-bound
@@ -29,7 +30,14 @@ type Evaluation struct {
 	RefuseReason string
 	// ForeignMCP are undeclared tool servers that this session has to turn off
 	// by name. Only Codex needs that.
-	ForeignMCP []string
+	ForeignMCP []ForeignServer
+	// OutsideRole is a file that can add a role to this session. Only
+	// Antigravity CLI needs that.
+	OutsideRole string
+	// TurnedOff is what the session turns off besides tool servers.
+	TurnedOff []string
+	// Notices are facts about this folder that the user should know first.
+	Notices []string
 }
 
 // EvaluatePipeline runs Select → Probe → Assess → Evaluate. It does not Project.
@@ -72,18 +80,28 @@ func EvaluatePipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun,
 	report := compatibility.Evaluate(env, req, assess)
 	report = ApplyRunPolicy(report, probe, hostID, pctx, policy)
 	ev := Evaluation{Adapter: a, Probe: probe, Report: report, Intent: intent}
+	if probe.Found {
+		ev.RefuseReason, ev.Notices = nameNotes(hostID, run, report)
+	}
 	if probe.Problem != "" {
 		ev.RefuseReason = probe.Problem
 	}
 	if report.Decision == "refused" || pctx.SessionWorkRoot == "" || !probe.Found {
 		return ev, nil
 	}
-	ev.ForeignMCP, err = SessionPreflight(PreflightFor(run, report, probe, pctx))
+	in := PreflightFor(run, report, probe, pctx)
+	ev.ForeignMCP, err = SessionPreflight(in)
+	var notices []string
+	if err == nil {
+		ev.TurnedOff, notices, err = sessionSwitches(in)
+	}
 	if errors.Is(err, ErrSessionConflict) {
 		ev.Report.Decision = "refused"
 		ev.RefuseReason = SafeRefuseReason(err)
 		return ev, nil
 	}
+	ev.OutsideRole = antigravityOutsideRole(in)
+	ev.Notices = append(ev.Notices, notices...)
 	return ev, err
 }
 
@@ -91,8 +109,9 @@ func EvaluatePipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun,
 // decides which parts are included.
 func PreflightFor(run *space.ResolvedAgentRun, report compatibility.Report, probe ProbeResult, pctx ProjectionContext) PreflightInput {
 	in := PreflightInput{
-		HostID: probe.HostID, Executable: probe.Executable, WorkRoot: pctx.SessionWorkRoot,
+		HostID: probe.HostID, HostVersion: probe.HostVersion, Executable: probe.Executable, WorkRoot: pctx.SessionWorkRoot,
 		UserHome: pctx.UserHome, AgentID: run.AgentID, MCPServers: IncludedMCPServerIDs(run, report),
+		AskEveryCommand: ShellExecuteDeclared(run) == "always",
 	}
 	keep := IncludedSkills(report)
 	for _, sk := range run.Skills {
@@ -108,11 +127,13 @@ func (e Evaluation) Project(run *space.ResolvedAgentRun, pctx ProjectionContext)
 	if e.Adapter == nil {
 		return Plans{}, errors.New("adapter: empty evaluation")
 	}
-	pctx.ForeignMCPServers = e.ForeignMCP
+	pctx.ForeignMCPServers, pctx.OutsideRoles, pctx.TurnedOff = e.ForeignMCP, e.OutsideRole != "", e.TurnedOff
+	run = withIncludedTools(run, e.Report)
 	np, lp, err := e.Adapter.Project(run, e.Probe, e.Report, pctx)
 	if err != nil {
 		return Plans{}, err
 	}
+	lp.AskEveryCommand, lp.TurnedOff = ShellExecuteDeclared(run) == "always", e.TurnedOff
 	if np.Files, err = CoalesceProjectionFiles(np.Files); err != nil {
 		return Plans{}, err
 	}
@@ -143,7 +164,7 @@ func RunPipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun, pctx
 	if err != nil {
 		return Outcome{}, err
 	}
-	out := Outcome{Report: ev.Report, Probe: ev.Probe, RefuseReason: ev.RefuseReason}
+	out := Outcome{Report: ev.Report, Probe: ev.Probe, RefuseReason: ev.RefuseReason, Notices: ev.Notices}
 	if ev.Report.Decision == "refused" {
 		return out, nil
 	}

@@ -18,8 +18,8 @@ func ShellQuote(s string) string {
 	if s == "" {
 		return "''"
 	}
-	s = ReplacePathTokens(strings.ReplaceAll(s, "'", `'\''`), func(token string, shell bool) (string, bool) {
-		return shellTokenPrefix + strings.TrimPrefix(token, tokenPrefix), !shell
+	s = ReplacePathTokens(strings.ReplaceAll(s, "'", `'\''`), func(token string, form TokenForm) (string, bool) {
+		return shellTokenPrefix + strings.TrimPrefix(token, tokenPrefix), form == TokenPlain
 	})
 	return "'" + s + "'"
 }
@@ -27,17 +27,34 @@ func ShellQuote(s string) string {
 const (
 	tokenPrefix      = "$A2H_"
 	shellTokenPrefix = "$A2H_SHELL_"
+	globTokenPrefix  = "$A2H_GLOB_"
 )
+
+// TokenForm says what surrounds a path token, and so how its value is escaped.
+type TokenForm int
+
+const (
+	TokenPlain TokenForm = iota
+	TokenShell           // inside single quotes, as ShellQuote writes it
+	TokenGlob            // inside a file pattern, as GlobToken writes it
+)
+
+// GlobToken is a path token for a place where the Host reads a file pattern.
+func GlobToken(token string) string {
+	return globTokenPrefix + strings.TrimPrefix(token, tokenPrefix)
+}
+
+// EscapeGlob takes the special meaning from the characters of a real path.
+var EscapeGlob = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "*", `\*`, "?", `\?`, "!", `\!`, "#", `\#`).Replace
 
 var pathTokens = []string{
 	WorkspaceToken, PrivateToken, HomeToken, AuthProfileToken, WorkingDirToken, UserHomeToken, RunIDToken,
 }
 
-// ReplacePathTokens calls replace for each path token in s, in one pass. shell
-// is true for the form ShellQuote writes. A longer name that only starts like
-// a token, such as $A2H_WORKSPACE_NOTES, is left alone, and so is a token for
-// which replace returns false.
-func ReplacePathTokens(s string, replace func(token string, shell bool) (string, bool)) string {
+// ReplacePathTokens calls replace for each path token in s, in one pass. A
+// longer name that only starts like a token, such as $A2H_WORKSPACE_NOTES, is
+// left alone, and so is a token for which replace returns false.
+func ReplacePathTokens(s string, replace func(token string, form TokenForm) (string, bool)) string {
 	var b strings.Builder
 	for {
 		i := strings.Index(s, tokenPrefix)
@@ -53,12 +70,14 @@ func ReplacePathTokens(s string, replace func(token string, shell bool) (string,
 		}
 		name := s[:end]
 		s = s[end:]
-		token, shell := name, false
+		token, form := name, TokenPlain
 		if rest, ok := strings.CutPrefix(name, shellTokenPrefix); ok {
-			token, shell = tokenPrefix+rest, true
+			token, form = tokenPrefix+rest, TokenShell
+		} else if rest, ok := strings.CutPrefix(name, globTokenPrefix); ok {
+			token, form = tokenPrefix+rest, TokenGlob
 		}
 		if StringSetContains(pathTokens, token) {
-			if value, ok := replace(token, shell); ok {
+			if value, ok := replace(token, form); ok {
 				b.WriteString(value)
 				continue
 			}

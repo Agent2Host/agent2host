@@ -89,7 +89,8 @@ func kiroAssessSOP(a compatibility.Assessment, probe adapter.ProbeResult) compat
 	return a
 }
 
-func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan, dialect string) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
+func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan, caps adapter.CapabilitySnapshot, pctx adapter.ProjectionContext) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
+	dialect := caps.Dialect
 	// Projection dictionary for a Kiro Custom Agent in the user's native home.
 	// Identity-perfect SOP is still approximate; Launch is allowed for functional use.
 	for i, f := range files {
@@ -126,8 +127,8 @@ func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files
 			RelPath: SandboxRel, Class: adapter.DestNativeHome, Content: append(sandbox, '\n'), FromContent: "adapter:kiro-sandbox",
 		})
 	}
-	// 2.x keeps the V2 writing. 3.x defaults to V3, so --v3 is unnecessary.
-	lp.Args = []string{"--agent", run.AgentID}
+	lp.Args = adapter.KiroLaunchArgs(run.AgentID, caps, pctx.PipedInput)
+	lp.Worker = "kiro-cli-chat"
 	if lp.Env == nil {
 		lp.Env = map[string]string{}
 	}
@@ -171,13 +172,13 @@ func kiroAgentDoc(run *space.ResolvedAgentRun, report compatibility.Report, dial
 	}
 	hooks, hookFiles := kiroHooks(run, report, dialect)
 	extras = append(extras, hookFiles...)
-	if guard, ok := kiroGuardHook(run); ok && dialect != adapter.DialectKiroAgentJSONV3 {
+	if guards := kiroGuardHooks(run); len(guards) > 0 && dialect != adapter.DialectKiroAgentJSONV3 {
 		events, _ := hooks.(map[string]any)
 		if events == nil {
 			events = map[string]any{}
 		}
 		list, _ := events["preToolUse"].([]any)
-		events["preToolUse"] = append(list, guard)
+		events["preToolUse"] = append(list, guards...)
 		hooks = events
 	}
 	if hooks != nil {
@@ -209,7 +210,9 @@ func kiroResources(run *space.ResolvedAgentRun, report compatibility.Report) []s
 		if !skillIncluded(report, sk.ID) {
 			continue
 		}
-		out = append(out, "skill://"+sk.ID)
+		// Kiro takes a path here. It also finds the session's Skills by itself,
+		// but a project setting can turn that off.
+		out = append(out, "skill://"+SessionHomeToken()+"/"+SkillsDirRel+"/"+sk.ID+"/SKILL.md")
 	}
 	keep := adapter.IncludedContexts(report)
 	evalCtx := len(report.Capabilities.Context.Items) > 0
@@ -239,7 +242,8 @@ func skillIncluded(report compatibility.Report, id string) bool {
 // list when Source wants always/on_boundary (Host asks). MCP allowlisted tools
 // are auto-approved so smoke is not blocked on every tool call.
 func kiroAllowedTools(run *space.ResolvedAgentRun, report compatibility.Report) []string {
-	var out []string
+	// Never null: Kiro does not accept that and starts its default agent.
+	out := []string{}
 	shell := "on_boundary"
 	if run.Approvals != nil && run.Approvals.ShellExecute != nil {
 		shell = *run.Approvals.ShellExecute
@@ -291,10 +295,9 @@ func kiroToolsSettings(run *space.ResolvedAgentRun) map[string]any {
 		// other path. The guard hook covers paths that only look inside.
 		out["write"] = map[string]any{"allowedPaths": []string{"./**"}}
 	}
-	if adapter.NetworkDenied(run) {
-		out["web_fetch"] = map[string]any{"allowedUrls": []string{}, "deniedUrls": []string{".*"}}
-		out["web_search"] = map[string]any{"allowedUrls": []string{}, "deniedUrls": []string{".*"}}
-	}
+	// Any other agent would bring its own tools, tool servers and approvals. A
+	// copy of this one keeps the limits and hooks of the session.
+	out["subagent"] = map[string]any{"availableAgents": []string{run.AgentID}}
 	return out
 }
 
@@ -341,12 +344,36 @@ func kiroMCPServers(run *space.ResolvedAgentRun, report compatibility.Report) (m
 	return servers, extras
 }
 
-func kiroGuardHook(run *space.ResolvedAgentRun) (map[string]any, bool) {
-	command, ok := adapter.KiroWriteGuard()
-	if !ok || !adapter.FSWriteAllowed(run) {
-		return nil, false
+// kiroGuardHooks are Agent2Host's own checks before a tool call on CLI 2.x. A
+// tool that is only missing from allowedTools is not off: Kiro then asks the
+// user about it. A hook that blocks a call does so before that question.
+func kiroGuardHooks(run *space.ResolvedAgentRun) []any {
+	var out []any
+	guard := func(tool, command string) {
+		out = append(out, map[string]any{"type": "command", "command": command, "matcher": tool})
 	}
-	return map[string]any{"type": "command", "command": command, "matcher": "fs_write"}, true
+	if command, ok := adapter.KiroWriteGuard(); ok && adapter.FSWriteAllowed(run) {
+		guard("fs_write", command)
+	}
+	if !adapter.FSReadAllowed(run) {
+		// deniedPaths does not stop all of these.
+		for _, tool := range []string{"fs_read", "glob", "grep", "code", "knowledge"} {
+			guard(tool, adapter.BlockingHook("this Agent has no read access."))
+		}
+	} else if !adapter.FSWriteAllowed(run) {
+		guard("code", adapter.KiroCodeGuard())
+	}
+	if adapter.NetworkDenied(run) {
+		for _, tool := range []string{"web_search", "web_fetch", "use_aws"} {
+			guard(tool, adapter.BlockingHook("this Agent has no network access."))
+		}
+	}
+	if adapter.ShellExecuteDeclared(run) == "always" {
+		guard("subagent", adapter.BlockingHook("this Agent needs an approval for each shell command, and Kiro can approve those of several subagents at once."))
+	}
+	// A project setting can turn this tool on.
+	guard("delegate", adapter.BlockingHook("the agent that it starts would run every tool without asking."))
+	return out
 }
 
 func kiroHooks(run *space.ResolvedAgentRun, report compatibility.Report, dialect string) (any, []adapter.ProjectionFile) {

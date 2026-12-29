@@ -11,6 +11,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/adapter/committed"
 	"github.com/agent2host/agent2host/internal/compatibility"
@@ -32,9 +34,15 @@ func SetCheckHostsForTest(r *adapter.Registry) func() {
 
 // Main runs the a2h CLI. args[0] is the program name.
 func Main(args []string, stdout, stderr io.Writer) int {
-	// Kiro calls this from inside a session; it is not a user command.
+	// Hosts call these from inside a session; they are not user commands.
 	if len(args) == 3 && args[1] == adapter.WriteGuardCommand {
 		return cmdWriteGuard(args[2], os.Stdin, stderr)
+	}
+	if len(args) == 3 && args[1] == adapter.MessageGuardCommand {
+		return cmdMessageGuard(args[2], os.Stdin, stdout)
+	}
+	if len(args) == 2 && args[1] == adapter.CodeGuardCommand {
+		return cmdCodeGuard(os.Stdin, stderr)
 	}
 	f, err := parseArgs(args[1:])
 	if err != nil {
@@ -598,6 +606,7 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 		fmt.Fprintf(stderr, "this Host is missing required launch capabilities: %s\n", strings.Join(out.Probe.Capabilities.Missing, ", "))
 	}
 	printHostLimitNotices(stderr, host, run, out.Report)
+	printSessionNotices(stderr, out.Notices)
 	printUnverifiedVersionWarning(stderr, host, out.Report.Host.Version)
 	if out.Report.Decision == "refused" {
 		printCheckRefusal(stderr, host, out)
@@ -645,6 +654,7 @@ func cmdRun(home, target string, nativeArgs []string, host, project string, requ
 		return ExitPrecondition
 	}
 	pctx = withSession(pctx, root)
+	pctx.PipedInput = !stdinIsTTY()
 	auth, report, err := AuthorizeExecute(AuthorizeOpts{
 		Registry:          checkHosts,
 		Host:              host,
@@ -786,9 +796,13 @@ func cmdClean(home string, opts runtime.CleanOpts, jsonOut bool, stdout, stderr 
 	return ExitOK
 }
 
-func stdinIsTTY() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+var stdinIsTTY = func() bool { return isTerminal(os.Stdin) }
+
+// isTerminal asks for the window size, which only a terminal has. /dev/null is
+// a character device too, but not a terminal.
+func isTerminal(f *os.File) bool {
+	_, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
+	return err == nil
 }
 
 func printErr(stderr io.Writer, err error) {

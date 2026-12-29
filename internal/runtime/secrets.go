@@ -397,14 +397,17 @@ func expandPaths(p Prepared, s string, encode func(string) string) string {
 		adapter.UserHomeToken:    p.UserHome,
 		adapter.RunIDToken:       p.RunID,
 	}
-	return adapter.ReplacePathTokens(s, func(token string, shell bool) (string, bool) {
+	return adapter.ReplacePathTokens(s, func(token string, form adapter.TokenForm) (string, bool) {
 		value := values[token]
 		if token == adapter.UserHomeToken && value == "" {
 			// Keep the token visible instead of pointing at the root directory.
 			return "", false
 		}
-		if shell {
+		switch form {
+		case adapter.TokenShell:
 			value = strings.ReplaceAll(value, "'", `'\''`)
+		case adapter.TokenGlob:
+			value = adapter.EscapeGlob(value)
 		}
 		if encode != nil {
 			value = encode(value)

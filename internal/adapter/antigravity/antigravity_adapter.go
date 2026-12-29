@@ -64,10 +64,10 @@ func (a *antigravityAdapter) Project(run *space.ResolvedAgentRun, probe adapter.
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, adapter.ErrNilRun
 	}
 	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP(SOPRel), adapter.SkillDir(SkillsDirRel), adapter.DestProjection)
-	files = append(files, antigravityCardFile(run, report))
+	files = append(files, antigravityCardFile(run, report, pctx))
 	lp := adapter.Launch(probe, "antigravity-cli:--agent")
 	files, lp = projectAntigravity(run, report, files, lp)
-	files = adapter.AppendSessionFileHints(files, []string{SOPRel}, run, report)
+	files = adapter.AppendSessionFileHints(files, []string{SOPRel}, run, report, true)
 	lp.Secrets = antigravitySecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
 	np := adapter.NativeProjectionPlan{HostID: adapter.HostAntigravityCLI, Files: files, Layout: &adapter.DeliveryLayout{
@@ -141,6 +141,6 @@ func antigravitySecurityPolicy(run *space.ResolvedAgentRun, probe adapter.ProbeR
 }
 
 // Semantic only. Do not call reconcilePlansCommon here — Evaluation.Project owns that.
-func ReconcilePlans(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, _ adapter.ProjectionContext) error {
-	return reconcileSemanticAntigravity(run, intent, report, np, lp)
+func ReconcilePlans(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) error {
+	return reconcileSemanticAntigravity(run, intent, report, np, lp, pctx)
 }

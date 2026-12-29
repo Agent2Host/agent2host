@@ -77,7 +77,7 @@ func blocksWrites(t *testing.T, host string, plans adapter.Plans) bool {
 			t.Fatal(err)
 		}
 		fs := set.Sandbox.Filesystem
-		shell := fs != nil && len(fs.DenyWrite) > 0
+		shell := fs != nil && adapter.StringSetContains(fs.DenyWrite, adapter.WorkingDirToken)
 		tools := adapter.StringSetContains(set.Permissions.Deny, "Write") && adapter.StringSetContains(set.Permissions.Deny, "Edit")
 		if shell != tools {
 			t.Fatalf("file tools and shell disagree: %+v", set)
@@ -97,7 +97,17 @@ func blocksWrites(t *testing.T, host string, plans adapter.Plans) bool {
 		body := fileBody(files, codex.ConfigRel)
 		return strings.Contains(body, `":workspace_roots" = "read"`) && !adapter.LaunchArgPresent(plans.Launch.Args, "--add-dir")
 	default:
-		return strings.Contains(fileBody(files, antigravity.SettingsRel), `"write_file(*)"`)
+		var set antigravity.ProjectedSettings
+		if err := json.Unmarshal([]byte(fileBody(files, antigravity.SettingsRel)), &set); err != nil {
+			t.Fatal(err)
+		}
+		// The terminal sandbox follows only the rule for the named folder.
+		deny := set.Permissions.Deny
+		tools, shell := adapter.StringSetContains(deny, "write_file(*)"), adapter.StringSetContains(deny, "write_file("+adapter.WorkingDirToken+")")
+		if shell != tools || !adapter.StringSetContains(deny, "write_file("+adapter.WorkspaceToken+")") {
+			t.Fatalf("file tools and shell disagree, or the session's own files are open: %v", deny)
+		}
+		return tools
 	}
 }
 
@@ -236,13 +246,13 @@ func TestCodexIsolationConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ev.ForeignMCP = []string{"mine"}
+	ev.ForeignMCP = []adapter.ForeignServer{{Name: "mine"}, {Name: "far", Remote: true}}
 	plans, err := ev.Project(run, adapter.ProjectionContext{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Join(plans.Launch.Args, "\n")
-	for _, want := range []string{"features.apps=false", "features.plugins=false", "mcp_servers.mine.enabled=false", `/.ssh/**"="deny"`} {
+	for _, want := range []string{"features.apps=false", "features.plugins=false", "mcp_servers.mine.enabled=false", "mcp_servers.mine.command=", "mcp_servers.far.enabled=false", "mcp_servers.far.url=", `features.code_mode.excluded_tool_namespaces=["codex_tui"]`, `/.ssh/**"="deny"`} {
 		if !strings.Contains(args, want) {
 			t.Errorf("missing %q in\n%s", want, args)
 		}
@@ -254,10 +264,10 @@ func TestCodexIsolationConfig(t *testing.T) {
 	if err := check(plans.Projection, pctx); err != nil {
 		t.Fatalf("the generated plan must pass again: %v", err)
 	}
-	if err := check(plans.Projection, adapter.ProjectionContext{ForeignMCPServers: []string{"mine", "second"}}); !errors.Is(err, adapter.ErrSemanticMismatch) {
+	if err := check(plans.Projection, adapter.ProjectionContext{ForeignMCPServers: append(ev.ForeignMCP[1:], adapter.ForeignServer{Name: "second"})}); !errors.Is(err, adapter.ErrSemanticMismatch) {
 		t.Errorf("a server that is not turned off must fail, got %v", err)
 	}
-	for _, line := range []string{"apps = false", "plugins = false", ".ssh/**"} {
+	for _, line := range []string{"apps = false", "plugins = false", ".ssh/**", "command = ", "url = ", "excluded_tool_namespaces = "} {
 		np := plans.Projection
 		np.Files = append([]adapter.ProjectionFile{}, np.Files...)
 		for i := range np.Files {
@@ -275,6 +285,30 @@ func TestCodexIsolationConfig(t *testing.T) {
 		if err := check(np, pctx); err == nil {
 			t.Errorf("config without %q must fail", line)
 		}
+	}
+	// The launch arguments carry the same config, so both have to change here.
+	left := func(enabled string) error {
+		np, lp := plans.Projection, plans.Launch
+		np.Files = append([]adapter.ProjectionFile{}, np.Files...)
+		for i, f := range np.Files {
+			if f.RelPath != codex.ConfigRel {
+				continue
+			}
+			body := strings.Replace(string(f.Content), "[mcp_servers.\"mine\"]\nenabled = false", "[mcp_servers.\"mine\"]\nenabled = "+enabled, 1)
+			overrides, err := adapter.CodexConfigCLIOverrides([]byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			np.Files[i].Content = []byte(body)
+			lp.Args = append([]string{"--ask-for-approval", "on-request", "--add-dir", adapter.WorkingDirToken}, overrides...)
+		}
+		return codex.ReconcilePlans(run, ev.Intent, ev.Report, np, lp, pctx)
+	}
+	if err := left("false"); err != nil {
+		t.Fatalf("the unchanged config must pass: %v", err)
+	}
+	if err := left("true"); err == nil {
+		t.Error("a server that is left on must fail")
 	}
 }
 

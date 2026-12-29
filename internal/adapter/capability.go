@@ -55,12 +55,13 @@ func DiscoverCapabilities(hostID, exe, version string, help HelpFunc) Capability
 
 func assumedCapabilities(hostID string) CapabilitySnapshot {
 	dialect := preferredFormat(hostID)
+	spec, _ := formatSpec(hostID, dialect)
 	return CapabilitySnapshot{
 		Discovered: true,
 		Assumed:    true,
 		Dialect:    dialect,
 		Available:  []string{dialect},
-		Flags:      formatRequiredFlags(hostID, dialect),
+		Flags:      append(append([]string{}, spec.Required...), spec.Optional...),
 	}
 }
 
@@ -81,11 +82,12 @@ func snapshotFromHelp(hostID, version, help string) CapabilitySnapshot {
 		missing = append(missing, "dialect:unsupported-format")
 	}
 	sort.Strings(missing)
+	spec, _ := formatSpec(hostID, dialect)
 	return CapabilitySnapshot{
 		Discovered: true,
 		Dialect:    dialect,
 		Available:  available,
-		Flags:      flagsPresent(help, flags),
+		Flags:      append(flagsPresent(help, flags), flagsPresent(help, spec.Optional)...),
 		Missing:    missing,
 		HelpDigest: Fingerprint(help),
 	}

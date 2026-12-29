@@ -140,6 +140,9 @@ func checkCodexProjectedConfig(run *space.ResolvedAgentRun, raw []byte, pctx ada
 	if !ok {
 		return fmt.Errorf("%w: config missing permissions.%s table", adapter.ErrSemanticMismatch, codexPermissionProfileName)
 	}
+	if base, _ := adapter.TOMLString(profile, "extends"); base != ":read-only" {
+		return fmt.Errorf("%w: config permission profile must extend :read-only", adapter.ErrSemanticMismatch)
+	}
 	fs, ok := adapter.TOMLTable(profile, "filesystem")
 	if !ok {
 		return fmt.Errorf("%w: config missing permissions.%s.filesystem", adapter.ErrSemanticMismatch, codexPermissionProfileName)
@@ -176,24 +179,47 @@ func checkCodexSessionScope(run *space.ResolvedAgentRun, report compatibility.Re
 	if err != nil {
 		return fmt.Errorf("%w: invalid config.toml: %v", adapter.ErrSemanticMismatch, err)
 	}
+	if who, _ := adapter.TOMLString(doc, "approvals_reviewer"); who != "user" {
+		return fmt.Errorf("%w: config must leave approvals to the user", adapter.ErrSemanticMismatch)
+	}
+	if search, has := doc["web_search"]; has != adapter.NetworkDenied(run) || has && search != "disabled" {
+		return fmt.Errorf("%w: config web_search does not match the declared network access", adapter.ErrSemanticMismatch)
+	}
 	features, _ := adapter.TOMLTable(doc, "features")
 	for _, name := range adapter.CodexSessionFeatures {
 		if on, ok := adapter.TOMLBool(features, name); !ok || on {
 			return fmt.Errorf("%w: config must turn off %s for the session", adapter.ErrSemanticMismatch, name)
 		}
 	}
-	servers, _ := adapter.TOMLTable(doc, "mcp_servers")
-	want := append(append([]string{}, pctx.ForeignMCPServers...), adapter.IncludedMCPServerIDs(run, report)...)
-	if len(servers) != len(want) {
-		return fmt.Errorf("%w: config lists %d tool servers, want %d", adapter.ErrSemanticMismatch, len(servers), len(want))
+	codeMode, _ := adapter.TOMLTable(features, "code_mode")
+	if left, _ := codeMode["excluded_tool_namespaces"].([]any); len(left) != 1 || left[0] != adapter.CodexWindowTools {
+		return fmt.Errorf("%w: config must leave out the tools of the Codex window", adapter.ErrSemanticMismatch)
 	}
-	for _, name := range pctx.ForeignMCPServers {
-		entry, _ := adapter.TOMLTable(servers, name)
-		if on, ok := adapter.TOMLBool(entry, "enabled"); !ok || on {
-			return fmt.Errorf("%w: config must turn off the tool server %s", adapter.ErrSemanticMismatch, name)
+	skills, _ := adapter.TOMLTable(doc, "skills")
+	entries, _ := skills["config"].([]any)
+	var off []string
+	for _, raw := range entries {
+		entry, _ := raw.(map[string]any)
+		path, _ := entry["path"].(string)
+		if on, ok := entry["enabled"].(bool); !ok || on || len(entry) != 2 {
+			return fmt.Errorf("%w: config must not turn a Skill on", adapter.ErrSemanticMismatch)
+		}
+		off = append(off, path)
+	}
+	if !adapter.StringSetEqual(off, pctx.TurnedOff) {
+		return fmt.Errorf("%w: config must turn off exactly the other Skills with the Agent's names", adapter.ErrSemanticMismatch)
+	}
+	servers, _ := adapter.TOMLTable(doc, "mcp_servers")
+	own := adapter.IncludedMCPServerIDs(run, report)
+	if want := len(pctx.ForeignMCPServers) + len(own); len(servers) != want {
+		return fmt.Errorf("%w: config lists %d tool servers, want %d", adapter.ErrSemanticMismatch, len(servers), want)
+	}
+	for _, srv := range pctx.ForeignMCPServers {
+		if entry, _ := adapter.TOMLTable(servers, srv.Name); !adapter.CodexServerOff(entry) {
+			return fmt.Errorf("%w: config must turn off the tool server %s", adapter.ErrSemanticMismatch, srv.Name)
 		}
 	}
-	for _, name := range adapter.IncludedMCPServerIDs(run, report) {
+	for _, name := range own {
 		entry, _ := adapter.TOMLTable(servers, name)
 		tools, _ := entry["enabled_tools"].([]any)
 		mode, has := entry["default_tools_approval_mode"]
@@ -202,6 +228,9 @@ func checkCodexSessionScope(run *space.ResolvedAgentRun, report compatibility.Re
 		}
 	}
 	hooks, _ := adapter.TOMLTable(doc, "hooks")
+	if on, _ := adapter.TOMLBool(features, "hooks"); on != (len(hooks) > 0) {
+		return fmt.Errorf("%w: config must turn hooks on exactly when the Agent has some", adapter.ErrSemanticMismatch)
+	}
 	if _, has := hooks["state"]; has {
 		return fmt.Errorf("%w: config must not record hook trust", adapter.ErrSemanticMismatch)
 	}
@@ -224,6 +253,9 @@ func checkCodexLegacyConfig(run *space.ResolvedAgentRun, doc map[string]any) err
 	enabled, ok := adapter.TOMLBool(net, "network_access")
 	if !ok || enabled == adapter.NetworkDenied(run) {
 		return fmt.Errorf("%w: legacy network_access does not match declaration", adapter.ErrSemanticMismatch)
+	}
+	if roots, ok := net["writable_roots"].([]any); !ok || len(roots) != 0 {
+		return fmt.Errorf("%w: legacy config must not leave other writable folders on", adapter.ErrSemanticMismatch)
 	}
 	return nil
 }

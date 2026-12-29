@@ -5,12 +5,21 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
 // CodexSessionFeatures turns off plugins and apps for this session. They bring
 // tool servers that cannot be turned off one by one.
 var CodexSessionFeatures = []string{"apps", "plugins"}
+
+// CodexWindowTools is a tool server that a Codex window (0.180.0) adds to its own
+// session, already approved. With it, even an Agent without write access could
+// create a Git worktree unasked. Other tools of it start new tasks, and read,
+// rename or archive the user's other tasks. Codex does not add the server when
+// the config has one of that name, but then it offers some of the tools without
+// a server. So the config also has to leave out the name as a namespace.
+const CodexWindowTools = "codex_tui"
 
 type codexServer struct {
 	Name      string `json:"name"`
@@ -25,9 +34,12 @@ type codexServer struct {
 	} `json:"transport"`
 }
 
-// codexForeignMCP asks Codex which tool servers a session in this folder would
-// load. That covers user, project and managed config.
-func codexForeignMCP(in PreflightInput) ([]string, error) {
+// codexForeignMCP lists the tool servers that a session in this folder could
+// load. Codex names those of the user, of managed config, and of a project that
+// is trusted. It skips the config of another project, but loads it as soon as
+// the user trusts that folder in the session's own window. It never names the
+// server that the window adds.
+func codexForeignMCP(in PreflightInput) ([]ForeignServer, error) {
 	var args []string
 	for _, feature := range CodexSessionFeatures {
 		args = append(args, "-c", "features."+feature+"=false")
@@ -36,11 +48,28 @@ func codexForeignMCP(in PreflightInput) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := map[string]bool{}
-	for _, s := range servers {
-		names[s.Name] = true
+	remote := map[string]bool{CodexWindowTools: false}
+	for _, dir := range codexProjectDirs(in.WorkRoot, realDir(in.UserHome)) {
+		path := filepath.Join(dir, ".codex", "config.toml")
+		doc, err := ParseTOMLMap(hostFileHead(path))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s is not valid, so its tool servers cannot be turned off; correct the file, or use another project folder", ErrSessionConflict, path)
+		}
+		project, _ := TOMLTable(doc, "mcp_servers")
+		for name, raw := range project {
+			entry, _ := raw.(map[string]any)
+			_, remote[name] = entry["url"]
+		}
 	}
-	return sortedKeys(names), nil
+	for _, s := range servers {
+		remote[s.Name] = s.Transport.Type != "stdio"
+	}
+	var foreign []ForeignServer
+	for name := range remote {
+		foreign = append(foreign, ForeignServer{Name: name, Remote: remote[name]})
+	}
+	sort.Slice(foreign, func(i, j int) bool { return foreign[i].Name < foreign[j].Name })
+	return foreign, nil
 }
 
 // VerifyCodexSessionServers runs `codex mcp list` with the exact launch
@@ -104,9 +133,17 @@ func VerifyPlannedSession(probe ProbeResult, plans Plans, pctx ProjectionContext
 }
 
 func codexListEnv(userHome string) []string {
+	env := hostListEnv(userHome)
+	if userHome != "" {
+		env = append(env, "CODEX_HOME="+filepath.Join(userHome, ".codex"))
+	}
+	return env
+}
+
+func hostListEnv(userHome string) []string {
 	env := checkProcessEnv()
 	if userHome != "" {
-		env = append(env, "HOME="+userHome, "CODEX_HOME="+filepath.Join(userHome, ".codex"))
+		env = append(env, "HOME="+userHome)
 	}
 	return env
 }
@@ -147,10 +184,28 @@ func codexOverridesDoc(args []string) (map[string]any, error) {
 	return ParseTOMLMap([]byte(strings.Join(pairs, "\n") + "\n"))
 }
 
-// codexDisabledServer is a config entry that only turns a foreign server off.
-func codexDisabledServer(entry map[string]any) bool {
+const (
+	codexOffCommand = "turned-off-by-agent2host"
+	codexOffURL     = "https://turned-off-by-agent2host.invalid"
+)
+
+// CodexOffConfig turns one foreign server off. The entry has to be complete by
+// itself: a Codex window (0.180.0) also reads the launch arguments without the
+// project's config, and does not start when a server is neither a command nor
+// a URL. The kind has to match, because Codex merges this entry with the
+// project's own.
+func CodexOffConfig(s ForeignServer) string {
+	kind := "command = " + QuoteTOMLString(codexOffCommand)
+	if s.Remote {
+		kind = "url = " + QuoteTOMLString(codexOffURL)
+	}
+	return "\n[mcp_servers." + QuoteTOMLString(s.Name) + "]\nenabled = false\n" + kind + "\n"
+}
+
+// CodexServerOff reports whether a config entry only turns a foreign server off.
+func CodexServerOff(entry map[string]any) bool {
 	enabled, ok := entry["enabled"].(bool)
-	return ok && !enabled && len(entry) == 1
+	return ok && !enabled && len(entry) == 2 && (entry["command"] == codexOffCommand || entry["url"] == codexOffURL)
 }
 
 func nearestExistingDir(dir string) string {

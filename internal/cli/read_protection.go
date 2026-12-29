@@ -37,6 +37,25 @@ func formatReadProtection(requireStrict bool, hostID string, report compatibilit
 	return "Read protection: ordinary run; reads are not strictly confined to the workspace"
 }
 
+// printSessionNotices names what was found in this folder or on this machine.
+func printSessionNotices(w io.Writer, notices []string) {
+	if w == nil {
+		return
+	}
+	for _, notice := range notices {
+		fmt.Fprintln(w, notice)
+	}
+}
+
+// printStartQuestionNotice explains a question that Claude Code (seen with
+// 2.1.357) asks in its window. The answer it suggests ends the session.
+func printStartQuestionNotice(w io.Writer, hostID string, terminal bool, report compatibility.Report) {
+	if w == nil || !terminal || hostID != adapter.HostClaudeCode || report.Decision == "refused" {
+		return
+	}
+	fmt.Fprintln(w, "Claude Code may ask about a new directory. It is Agent2Host's folder for this session. \"No, exit\" ends the session.")
+}
+
 // printHostLimitNotices names declared limits that real sessions showed this
 // Host does not apply, or applies more widely than declared.
 func printHostLimitNotices(w io.Writer, hostID string, run *space.ResolvedAgentRun, report compatibility.Report) {
@@ -45,9 +64,18 @@ func printHostLimitNotices(w io.Writer, hostID string, run *space.ResolvedAgentR
 	}
 	// Kiro CLI 3.x has a sandbox file, 2.x has none.
 	noSandbox := hostID == adapter.HostKiro && report.Security.Sandbox.Support == "unsupported"
-	shellUnasked := adapter.ShellExecuteDeclared(run) == "never"
-	if shellUnasked && !adapter.FSWriteAllowed(run) && (noSandbox || hostID == adapter.HostAntigravityCLI) {
-		fmt.Fprintln(w, "This Agent asks for read-only access, but on this Host shell commands can still change files, and they run without asking.")
+	if noSandbox && adapter.ShellExecuteDeclared(run) == "never" {
+		switch {
+		case !adapter.FSReadAllowed(run):
+			fmt.Fprintln(w, "This Agent asks for no access to your files, but on this Host shell commands can still read and change them, and they run without asking.")
+		case !adapter.FSWriteAllowed(run):
+			fmt.Fprintln(w, "This Agent asks for read-only access, but on this Host shell commands can still change files, and they run without asking.")
+		default:
+			fmt.Fprintln(w, "This Agent may change files in the project folder only, but on this Host shell commands can also change files elsewhere, and they run without asking.")
+		}
+	}
+	if hostID != adapter.HostKiro && adapter.FSWriteAllowed(run) && !adapter.FSReadAllowed(run) {
+		fmt.Fprintln(w, "This Agent may write files but not read them. This Host cannot separate the two, so here it can do neither.")
 	}
 	if noSandbox && adapter.NetworkDenied(run) {
 		fmt.Fprintln(w, "This Agent asks for network access to be off, but this Host cannot fully turn it off. It blocks common commands such as curl; other programs can still connect.")

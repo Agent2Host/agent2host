@@ -125,11 +125,11 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 			}
 		}
 	}
-	agentCardRel := claude.AgentsDirRel + "/example-agent.md"
+	agentCardRel := claude.AgentsDirRel + "/a2h-example-agent.md"
 	if !rels["CLAUDE.md"] || !rels[claude.SkillsDirRel+"/search-policy/SKILL.md"] || !rels[agentCardRel] {
 		t.Fatalf("files %v", rels)
 	}
-	if !rels[".claude/agents/example-agent.md"] {
+	if !rels[".claude/agents/a2h-example-agent.md"] {
 		t.Fatal("session agent card must live in the run workspace .claude/agents")
 	}
 	if !rels[".claude/skills/search-policy/SKILL.md"] {
@@ -137,7 +137,7 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 	}
 	overlayDir := adapter.PrivateToken + "/" + claude.HomeDirRel
 	args := strings.Join(out.Plans.Launch.Args, " ")
-	if !strings.Contains(args, "--agent example-agent") ||
+	if !strings.Contains(args, "--agent a2h-example-agent") ||
 		!strings.Contains(args, "--settings "+overlayDir+"/settings.json") ||
 		!strings.Contains(args, "--add-dir "+adapter.WorkspaceToken) ||
 		strings.Contains(args, "--setting-sources") ||
@@ -167,7 +167,7 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 	if strings.Contains(body, `"strictAllowlist": true`) {
 		t.Fatalf("network allow must not close the sandbox allowlist:\n%s", body)
 	}
-	if !strings.Contains(body, `"Read"`) || !strings.Contains(body, `"Write"`) {
+	if !strings.Contains(body, `"Read"`) || !strings.Contains(body, `"Edit(./**)"`) {
 		t.Fatalf("baseline FS allow missing:\n%s", body)
 	}
 	if strings.Contains(body, `Read(./host-config/**)`) || strings.Contains(body, `Read(host-config/**)`) {
@@ -181,7 +181,7 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 		out.Report.Security.Permissions.Enforcement != "host_enforced" {
 		t.Fatalf("security %+v / %+v", out.Report.Security.Sandbox, out.Report.Security.Permissions)
 	}
-	assertCard(t, out.Plans.Projection.Files, agentCardRel, "example-agent", run.Description)
+	assertCard(t, out.Plans.Projection.Files, agentCardRel, "a2h-example-agent", run.Description)
 	assertSkillFrontmatter(t, out.Plans.Projection.Files, claude.SkillsDirRel+"/search-policy/SKILL.md", "search-policy", "d")
 }
 
@@ -216,7 +216,7 @@ func TestAntigravityAllowsSameNamedContextAndMCPFiles(t *testing.T) {
 	for _, f := range plans.Projection.Files {
 		rels[f.RelPath] = true
 	}
-	for _, want := range []string{"contexts/agent.md", "contexts/settings.json", "mcp/agent.md", "mcp/settings.json", antigravity.SettingsRel, antigravity.AgentCardRel("example-agent")} {
+	for _, want := range []string{"contexts/agent.md", "contexts/settings.json", "mcp/agent.md", "mcp/settings.json", antigravity.SettingsRel, antigravity.AgentCardRel("example-agent"), adapter.AntigravityTopMarker} {
 		if !rels[want] {
 			t.Fatalf("missing %s in %v", want, rels)
 		}
@@ -284,7 +284,7 @@ func TestAntigravityCLIAllowedProjects(t *testing.T) {
 		t.Fatalf("permissions %+v", out.Report.Security.Permissions)
 	}
 	assertCard(t, out.Plans.Projection.Files, agentCardRel, "example-agent", run.Description)
-	assertAntigravityAgentTools(t, fileBody(out.Plans.Projection.Files, agentCardRel))
+	assertAntigravityAgentTools(t, run, fileBody(out.Plans.Projection.Files, agentCardRel))
 	assertSkillFrontmatter(t, out.Plans.Projection.Files, antigravity.SkillsDirRel+"/search-policy/SKILL.md", "search-policy", "d")
 }
 
@@ -305,7 +305,7 @@ func TestAntigravityAgentCardToolsAndPermissionsStayScoped(t *testing.T) {
 		t.Fatalf("read-only antigravity run refused: %s", out.Report.Decision)
 	}
 	card := fileBody(out.Plans.Projection.Files, antigravity.AgentCardRel("example-agent"))
-	assertAntigravityAgentTools(t, card)
+	assertAntigravityAgentTools(t, denyWrite, card)
 	if !strings.Contains(card, "# sop") && !strings.Contains(card, "Example Agent") {
 		t.Fatalf("SOP/body missing from agent card:\n%s", card)
 	}
@@ -354,7 +354,7 @@ func TestAntigravityAgentCardToolsAndPermissionsStayScoped(t *testing.T) {
 		t.Fatalf("Antigravity loads only the role card's servers, so this must start: %+v", out.Report.Security.MCPToolIsolation)
 	}
 	plans := projectAllowed(t, adapter.HostAntigravityCLI, allow)
-	assertAntigravityAgentTools(t, fileBody(plans.Projection.Files, antigravity.AgentCardRel("example-agent")))
+	assertAntigravityAgentTools(t, allow, fileBody(plans.Projection.Files, antigravity.AgentCardRel("example-agent")))
 	if _, ok := antigravityCardServers(t, plans.Projection.Files)["example-mcp"]; !ok || fileBody(plans.Projection.Files, antigravity.HooksRel) == "" {
 		t.Fatal("MCP and hook projection must stay present")
 	}
@@ -456,7 +456,7 @@ func TestAntigravityCardNamesEverythingTheSessionUses(t *testing.T) {
 	}
 }
 
-func assertAntigravityAgentTools(t *testing.T, card string) {
+func assertAntigravityAgentTools(t *testing.T, run *space.ResolvedAgentRun, card string) {
 	t.Helper()
 	if !strings.HasPrefix(card, "---\n") {
 		t.Fatalf("agent card missing frontmatter:\n%s", card)
@@ -484,7 +484,7 @@ func assertAntigravityAgentTools(t *testing.T, card string) {
 			break
 		}
 	}
-	want := antigravity.NativeTools()
+	want := antigravity.NativeTools(run, false)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("agent tools %v want %v\n%s", got, want, card)
 	}
@@ -497,7 +497,10 @@ func assertAntigravityAgentTools(t *testing.T, card string) {
 	for _, tool := range got {
 		have[tool] = true
 	}
-	for _, tool := range []string{"read_file", "write_file", "edit_file", "run_command", "ask_question", "search_web"} {
+	if have["search_web"] == adapter.NetworkDenied(run) {
+		t.Fatalf("web search does not follow the network permission: %v", got)
+	}
+	for _, tool := range []string{"read_file", "write_file", "edit_file", "run_command", "ask_question"} {
 		if !have[tool] {
 			t.Fatalf("missing core tool %q in %v", tool, got)
 		}
@@ -598,14 +601,20 @@ func TestAntigravityHooksJSONShape(t *testing.T) {
 			t.Fatalf("%s handler %+v", event, inner[0])
 		}
 	}
-	assertDirect("a2h-session-start", "SessionStart")
+	assertDirect(adapter.AntigravityHookName("session-start"), "SessionStart")
 	before := adapter.IncludedHookBindings(adapter.HostAntigravityCLI, run, out.Report)[1]
 	if !strings.HasSuffix(before.Command, " 'true'") {
 		t.Fatalf("PreToolUse must run the declared command: %s", before.Command)
 	}
-	assertMatcher("a2h-before-tool", "PreToolUse", before.Command)
-	assertMatcher("a2h-after-tool", "PostToolUse", "'true'")
-	assertDirect("a2h-agent-stop", "Stop")
+	assertMatcher(adapter.AntigravityHookName("before-tool"), "PreToolUse", before.Command)
+	assertMatcher(adapter.AntigravityHookName("after-tool"), "PostToolUse", "'true'")
+	assertDirect(adapter.AntigravityHookName("agent-stop"), "Stop")
+	// A project could turn off a hook whose name it knows.
+	for name := range doc {
+		if !strings.HasSuffix(name, "-"+adapter.RunIDToken) {
+			t.Errorf("the name %q is the same in every run", name)
+		}
+	}
 }
 
 func TestAntigravityMCPEnabledToolsAndSecrets(t *testing.T) {
@@ -841,7 +850,7 @@ func TestClaudeCodeFilesystemEmptyScopesDeny(t *testing.T) {
 			t.Fatalf("workspace host-config deny is obsolete; deny=%v", set.Permissions.Deny)
 		}
 	}
-	card := fileBody(out.Plans.Projection.Files, claude.AgentsDirRel+"/example-agent.md")
+	card := fileBody(out.Plans.Projection.Files, claude.AgentsDirRel+"/a2h-example-agent.md")
 	if strings.Contains(card, "tools:") {
 		t.Fatalf("agent card must not restrict native Claude tools:\n%s", card)
 	}
@@ -1172,7 +1181,7 @@ func TestCodexProjectionDictionary(t *testing.T) {
 	if strings.Contains(args, `.filesystem."`) {
 		t.Fatalf("Codex filesystem -c keys must be an inline table, got %v", lp.Args)
 	}
-	if !strings.Contains(args, "permissions.a2h.filesystem={") || !strings.Contains(args, `":workspace_roots"="write"`) {
+	if !strings.Contains(args, "permissions.a2h-"+adapter.RunIDToken+".filesystem={") || !strings.Contains(args, `":workspace_roots"="write"`) {
 		t.Fatalf("Codex launch must carry filesystem permissions in one -c table, got %v", lp.Args)
 	}
 	if lp.Env[codex.EnvUserHome] != codex.SessionUserHomeToken() {
@@ -1227,8 +1236,8 @@ func TestCodexConfigUsesPermissionProfile(t *testing.T) {
 		t.Fatalf("interactive Codex cannot start with :root deny:\n%s", body)
 	}
 	for _, want := range []string{
-		`default_permissions = "a2h"`,
-		`[permissions.a2h]`,
+		`default_permissions = "a2h-` + adapter.RunIDToken + `"`,
+		`[permissions."a2h-` + adapter.RunIDToken + `"]`,
 		`":workspace_roots" = "read"`,
 		"enabled = false",
 	} {
@@ -1538,7 +1547,7 @@ func TestClaudeCodeProjectsMCPAllowlistAndQuotedHooks(t *testing.T) {
 	if !strings.Contains(settings, "mcp__example-mcp__search_policy") || strings.Contains(settings, "forbidden_echo") {
 		t.Fatalf("settings must allow only declared MCP tools:\n%s", settings)
 	}
-	card := fileBody(out.Plans.Projection.Files, claude.AgentsDirRel+"/example-agent.md")
+	card := fileBody(out.Plans.Projection.Files, claude.AgentsDirRel+"/a2h-example-agent.md")
 	if strings.Contains(card, "tools:") {
 		t.Fatalf("agent card must not restrict native Claude tools:\n%s", card)
 	}

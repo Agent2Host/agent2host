@@ -166,3 +166,25 @@ func TestSecretEnvConflicts(t *testing.T) {
 		t.Fatalf("%+v %v", sec, err)
 	}
 }
+
+// In a file pattern the characters of the real path must keep no meaning.
+func TestPathInFilePatternIsEscaped(t *testing.T) {
+	rule := []byte(`{"deny":["Edit(/` + adapter.GlobToken(adapter.WorkspaceToken) + `/**)"]}`)
+	for name, want := range map[string]string{
+		"plain": "plain", "a (b) c": "a (b) c", "目录 é": "目录 é", "it's": "it's",
+		"[x]*?!#": `\[x\]\*\?\!\#`, `back\slash`: `back\\slash`,
+	} {
+		p := awkwardRun(t, name)
+		var got struct{ Deny []string }
+		if err := json.Unmarshal(expandFilePaths(p, rule, false), &got); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		base := adapter.EscapeGlob(filepath.Dir(filepath.Dir(p.Workspace)))
+		if want := "Edit(/" + base + "/" + want + "/workspace/**)"; len(got.Deny) != 1 || got.Deny[0] != want {
+			t.Errorf("got %q, want %q", got.Deny, want)
+		}
+	}
+	if again := adapter.ShellQuote(adapter.GlobToken(adapter.WorkspaceToken)); again != "'"+adapter.GlobToken(adapter.WorkspaceToken)+"'" {
+		t.Errorf("a pattern token changed its form: %s", again)
+	}
+}

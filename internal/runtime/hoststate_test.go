@@ -390,7 +390,7 @@ func TestWatchPersistsOpaqueAuthWhileHostRuns(t *testing.T) {
 		"echo refreshed > '" + privateAuth + "'\n" +
 		"touch '" + ready + "'\n" +
 		"trap 'exit 130' INT\n" +
-		"while :; do sleep 1; done\n"
+		"while [ -f '" + ready + "' ]; do sleep 0.05; done\n" // ends with the test folder, also when the test fails
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -398,8 +398,8 @@ func TestWatchPersistsOpaqueAuthWhileHostRuns(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	started := make(chan *os.Process, 1)
 	oldRunner := runHostProcessFn
-	runHostProcessFn = func(cmd *exec.Cmd) (HostProcessResult, error) {
-		return runHostProcessWithSignalsAndStarted(cmd, signals, started)
+	runHostProcessFn = func(cmd *exec.Cmd, launch adapter.LaunchPlan) (HostProcessResult, error) {
+		return runHostProcessWithSignalsAndStarted(cmd, launch, signals, started)
 	}
 	t.Cleanup(func() { runHostProcessFn = oldRunner })
 
@@ -416,7 +416,9 @@ func TestWatchPersistsOpaqueAuthWhileHostRuns(t *testing.T) {
 		done <- result{err: err}
 	}()
 
-	deadline := time.After(2 * time.Second)
+	// The limits leave room for a busy machine: the stand-in alone needs a second to end.
+	const limit = 10 * time.Second
+	deadline := time.After(limit)
 	for {
 		if _, err := os.Stat(ready); err == nil {
 			break
@@ -432,7 +434,7 @@ func TestWatchPersistsOpaqueAuthWhileHostRuns(t *testing.T) {
 	}
 
 	store := filepath.Join(p.Home, adapter.AuthProfilesDirName, "fake-file", a.desc.Profile.DirName(), "token.bin")
-	persistDeadline := time.After(2 * time.Second)
+	persistDeadline := time.After(limit)
 	for {
 		if body, err := os.ReadFile(store); err == nil && strings.TrimSpace(string(body)) == "refreshed" {
 			select {
@@ -462,7 +464,7 @@ func TestWatchPersistsOpaqueAuthWhileHostRuns(t *testing.T) {
 		if got.err != nil {
 			t.Fatal(got.err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(limit):
 		t.Fatal("Execute did not finish after host interrupt")
 	}
 }

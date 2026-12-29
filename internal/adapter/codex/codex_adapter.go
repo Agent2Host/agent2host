@@ -74,7 +74,7 @@ func (a *codexAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeR
 	}
 	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP("AGENTS.md"), adapter.SkillDir(SkillsDirRel), adapter.DestHostPrivate)
 	files = adapter.BannerSOPFiles(files, "AGENTS.md", run)
-	files = adapter.AppendSessionFileHints(files, []string{"AGENTS.md"}, run, report)
+	files = adapter.AppendSessionFileHints(files, []string{"AGENTS.md"}, run, report, false)
 	lp := adapter.Launch(probe, "codex:AGENTS.md")
 	files, lp, err := projectCodex(run, report, files, lp, probe.Capabilities.Dialect, pctx)
 	if err != nil {

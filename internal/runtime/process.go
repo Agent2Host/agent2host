@@ -25,20 +25,16 @@ type HostProcessResult struct {
 // closed, so it can wait for the Host to exit and run finalization (including
 // host-auth persistence). The Host remains in the foreground process group: an
 // interactive Host must be able to read the terminal.
-func runHostProcess(cmd *exec.Cmd) (HostProcessResult, error) {
+func runHostProcess(cmd *exec.Cmd, launch adapter.LaunchPlan) (HostProcessResult, error) {
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, adapter.StopSignals()...)
 	defer signal.Stop(signals)
-	return runHostProcessWithSignalsAndStarted(cmd, signals, nil)
+	return runHostProcessWithSignalsAndStarted(cmd, launch, signals, nil)
 }
 
-// runHostProcessWithSignals exists so the signal-to-Host path can be verified
-// without delivering an interrupt to the test process.
-func runHostProcessWithSignals(cmd *exec.Cmd, signals <-chan os.Signal) (HostProcessResult, error) {
-	return runHostProcessWithSignalsAndStarted(cmd, signals, nil)
-}
-
-func runHostProcessWithSignalsAndStarted(cmd *exec.Cmd, signals <-chan os.Signal, started chan<- *os.Process) (HostProcessResult, error) {
+// runHostProcessWithSignalsAndStarted exists so the signal-to-Host path can be
+// verified without delivering an interrupt to the test process.
+func runHostProcessWithSignalsAndStarted(cmd *exec.Cmd, launch adapter.LaunchPlan, signals <-chan os.Signal, started chan<- *os.Process) (HostProcessResult, error) {
 	changed := make(chan os.Signal, 1)
 	signal.Notify(changed, syscall.SIGCHLD)
 	defer signal.Stop(changed)
@@ -53,10 +49,23 @@ func runHostProcessWithSignalsAndStarted(cmd *exec.Cmd, signals <-chan os.Signal
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	result := HostProcessResult{}
+	w := hostWorker{launcher: cmd.Process.Pid, name: launch.Worker}
+	var look, tooLong <-chan time.Time
+	if w.name != "" {
+		look = time.After(workerPoll)
+	}
+	begun := time.Now()
 	for {
 		select {
 		case err := <-done:
+			w.stop()
 			return result, err
+		case <-look:
+			if w.find(); time.Since(begun) < workerStart {
+				look = time.After(workerPoll)
+			}
+		case <-tooLong:
+			w.signal(syscall.SIGKILL)
 		case <-changed:
 			// A Host can suspend only itself. The shell waits for Agent2Host,
 			// so without this the terminal would hang.
@@ -69,10 +78,20 @@ func runHostProcessWithSignalsAndStarted(cmd *exec.Cmd, signals <-chan os.Signal
 			// Ctrl-C to cancel work and the second to exit.
 			if sig == os.Interrupt {
 				result.Interrupted = true
-			} else {
-				if err := cmd.Process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
-					return result, err
+				continue
+			}
+			if launch.LeavesCommands {
+				w.started = append(w.started, descendants(w.launcher)...)
+			}
+			if w.find(); w.signal(sig.(syscall.Signal)) {
+				// The launcher ends by itself after its worker.
+				if tooLong == nil {
+					tooLong = time.After(workerGrace)
 				}
+				continue
+			}
+			if err := cmd.Process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				return result, err
 			}
 		}
 	}

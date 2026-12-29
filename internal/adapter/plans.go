@@ -40,7 +40,23 @@ type ProjectionContext struct {
 	UserHome string
 	// ForeignMCPServers are tool servers found on this machine that the Agent
 	// does not declare. The projection turns them off for this session.
-	ForeignMCPServers []string
+	ForeignMCPServers []ForeignServer
+	// OutsideRoles means that Antigravity CLI would find roles that are not
+	// part of this Agent.
+	OutsideRoles bool
+	// TurnedOff names what else on this machine or in this project the session
+	// turns off: plugins of Claude Code, or files of other Skills on Codex.
+	TurnedOff []string
+	// PipedInput means that the Host gets its input from a pipe or a file, not
+	// from a terminal.
+	PipedInput bool
+}
+
+// ForeignServer is a tool server that the Agent does not declare. The Host
+// starts it as a program, or reaches a remote one through a URL.
+type ForeignServer struct {
+	Name   string
+	Remote bool
 }
 
 // ProjectionFile is one planned Host-native file. Content is inline bytes
@@ -110,6 +126,17 @@ type LaunchPlan struct {
 	Env             map[string]string `json:"env,omitempty"`
 	Secrets         []SecretRef       `json:"secrets,omitempty"`
 	AgentSelect     string            `json:"agent_select,omitempty"`
+	// Worker names the program that does the work when Executable only starts
+	// it and does not pass a stop signal on.
+	Worker string `json:"worker,omitempty"`
+	// LeavesCommands is set for a Host that does not end the commands it runs
+	// when it is stopped.
+	LeavesCommands bool `json:"leaves_commands,omitempty"`
+	// AskEveryCommand tells the last check before launch that nobody but the
+	// user may approve a command.
+	AskEveryCommand bool `json:"ask_every_command,omitempty"`
+	// TurnedOff tells the same check what the session already turns off.
+	TurnedOff []string `json:"turned_off,omitempty"`
 }
 
 // Plans is the Project pair.

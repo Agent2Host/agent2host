@@ -109,6 +109,13 @@ func TestSessionLeavesUserHomeUnchanged(t *testing.T) {
 				Projection: adapter.NativeProjectionPlan{HostID: host, Files: sessionFiles(host)},
 				Launch:     adapter.LaunchPlan{Executable: exe, WorkingDirClass: adapter.DestWorkingDir},
 			}
+			if host == adapter.HostCodex {
+				real, err := filepath.EvalSymlinks(userHome)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plans.Launch.TurnedOff = []string{filepath.Join(real, ".agents", "skills", "demo", "SKILL.md")}
+			}
 			_, err = Execute(p, mustAuth(hostReport(host), plans), hostReport(host), ExecOpts{Getenv: homeEnv(userHome)})
 			if (err != nil) != (script == "") {
 				t.Fatalf("%s %s: %v", host, name, err)

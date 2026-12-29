@@ -59,6 +59,9 @@ func checkClaudeProjection(probe ProbeResult, plans Plans) error {
 	if !LaunchArgPresent(plans.Launch.Args, "--settings") || !LaunchArgPresent(plans.Launch.Args, "--agent") {
 		return fmt.Errorf("%w: Claude launch is missing --settings or --agent", ErrLoadCheck)
 	}
+	if !LaunchArgPresent(plans.Launch.Args, "--strict-mcp-config") || !LaunchArgPresent(plans.Launch.Args, "--mcp-config") {
+		return fmt.Errorf("%w: Claude launch must load only the session's own tool servers", ErrLoadCheck)
+	}
 	return nil
 }
 
@@ -167,10 +170,10 @@ func checkCodexAddDir(raw []byte, plans Plans) error {
 		writable = mode != "read-only"
 	}
 	var fs map[string]any
-	if perms, ok := TOMLTable(doc, "permissions"); ok {
-		if profile, ok := TOMLTable(perms, "a2h"); ok {
-			fs, _ = TOMLTable(profile, "filesystem")
-		}
+	if name, ok := TOMLString(doc, "default_permissions"); ok {
+		perms, _ := TOMLTable(doc, "permissions")
+		profile, _ := TOMLTable(perms, name)
+		fs, _ = TOMLTable(profile, "filesystem")
 	}
 	if fs != nil {
 		access, _ := TOMLString(fs, ":workspace_roots")
@@ -226,14 +229,17 @@ func tomlTablesEqual(a, b map[string]any) bool {
 	return true
 }
 
-func checkKiroProjection(probe ProbeResult, plans Plans) error {
-	var card []byte
+func kiroAgentCard(plans Plans) []byte {
 	for _, f := range plans.Projection.Files {
 		if strings.HasPrefix(f.RelPath, "agents/") && strings.HasSuffix(f.RelPath, ".json") {
-			card = f.Content
-			break
+			return f.Content
 		}
 	}
+	return nil
+}
+
+func checkKiroProjection(probe ProbeResult, plans Plans) error {
+	card := kiroAgentCard(plans)
 	if len(card) == 0 {
 		return fmt.Errorf("%w: missing Kiro agent JSON", ErrLoadCheck)
 	}
@@ -256,6 +262,13 @@ func checkKiroProjection(probe ProbeResult, plans Plans) error {
 	}
 	if !LaunchArgPresent(plans.Launch.Args, "--agent") {
 		return fmt.Errorf("%w: Kiro launch is missing --agent", ErrLoadCheck)
+	}
+	if StringSetContains(probe.Capabilities.Flags, KiroEngineFlag) {
+		engine, _ := LaunchArgValue(plans.Launch.Args, KiroEngineFlag)
+		dialect := probe.Capabilities.Dialect
+		if plans.Launch.Args[0] != "chat" || engine != kiroEngine(dialect, false) && engine != kiroEngine(dialect, true) {
+			return fmt.Errorf("%w: Kiro launch must name the engine its files are written for", ErrLoadCheck)
+		}
 	}
 	if plans.Launch.Env["KIRO_HOME"] != PrivateToken+"/kiro-home" {
 		return fmt.Errorf("%w: Kiro launch must set KIRO_HOME to the per-run session home", ErrLoadCheck)
@@ -288,10 +301,8 @@ func checkAntigravityProjection(probe ProbeResult, plans Plans) error {
 	if err := VerifyAntigravityExpectedMode(stringField(doc, "agentMode")); err != nil {
 		return fmt.Errorf("%w: %v", ErrLoadCheck, err)
 	}
-	if err := checkAntigravityRoleCard(plans.Projection, agent); err != nil {
-		return err
-	}
-	return nil
+	perms, _ := doc["permissions"].(map[string]any)
+	return checkAntigravityRoleCard(plans.Projection, agent, StringSetContains(stringList(perms["deny"]), "read_url(*)"))
 }
 
 func uniqueAntigravitySettings(np NativeProjectionPlan) ([]byte, error) {
@@ -313,7 +324,7 @@ func uniqueAntigravitySettings(np NativeProjectionPlan) ([]byte, error) {
 	return raw, nil
 }
 
-func checkAntigravityRoleCard(np NativeProjectionPlan, agentID string) error {
+func checkAntigravityRoleCard(np NativeProjectionPlan, agentID string, networkOff bool) error {
 	want := AntigravityAgentCardRel(agentID)
 	count := 0
 	var card []byte
@@ -340,11 +351,16 @@ func checkAntigravityRoleCard(np NativeProjectionPlan, agentID string) error {
 	if !StringSetContains(head, AntigravityNoForeignTools) {
 		return fmt.Errorf("%w: Antigravity role card must set %s so other tool servers are not loaded", ErrLoadCheck, AntigravityNoForeignTools)
 	}
-	return checkAntigravityCardTools(string(card))
+	return checkAntigravityCardTools(string(card), networkOff)
 }
 
-func checkAntigravityCardTools(body string) error {
+func checkAntigravityCardTools(body string, networkOff bool) error {
 	want := antigravityLoadCheckTools()
+	subagents := []string{"invoke_subagent", "send_message", "manage_subagents"}
+	if !networkOff {
+		want = append(want, "search_web")
+		subagents = append(subagents, "define_subagent")
+	}
 	var got []string
 	inTools := false
 	for _, line := range strings.Split(body, "\n") {
@@ -360,7 +376,7 @@ func checkAntigravityCardTools(body string) error {
 			break
 		}
 	}
-	if !StringSetEqual(got, want) {
+	if !StringSetEqual(got, want) && !StringSetEqual(got, append(want, subagents...)) {
 		return fmt.Errorf("%w: Antigravity role card tools must match the native tool list", ErrLoadCheck)
 	}
 	return nil
@@ -369,8 +385,7 @@ func checkAntigravityCardTools(body string) error {
 func antigravityLoadCheckTools() []string {
 	return []string{
 		"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_by_name",
-		"run_command", "search_web", "manage_task", "schedule", "invoke_subagent",
-		"define_subagent", "send_message", "manage_subagents", "ask_question", "generate_image",
+		"run_command", "manage_task", "schedule", "ask_question", "generate_image",
 	}
 }
 
@@ -387,8 +402,8 @@ func checkAntigravitySettingsDoc(doc map[string]any) error {
 			return fmt.Errorf("%w: Antigravity settings.json permissions missing %s", ErrLoadCheck, key)
 		}
 	}
-	if got, _ := doc["toolPermission"].(string); got != "request-review" {
-		return fmt.Errorf("%w: Antigravity settings.json toolPermission must be request-review", ErrLoadCheck)
+	if got, _ := doc["toolPermission"].(string); got != "request-review" && got != "proceed-in-sandbox" {
+		return fmt.Errorf("%w: Antigravity settings.json toolPermission must be request-review or proceed-in-sandbox", ErrLoadCheck)
 	}
 	enabled, ok := doc["enableTerminalSandbox"].(bool)
 	if !ok || !enabled {
@@ -432,7 +447,10 @@ func withoutDisabledServers(overrides []string) []string {
 func checkPathTokens(args []string, dir string) []string {
 	out := make([]string, len(args))
 	for i, arg := range args {
-		out[i] = ReplacePathTokens(arg, func(token string, _ bool) (string, bool) {
+		out[i] = ReplacePathTokens(arg, func(token string, _ TokenForm) (string, bool) {
+			if token == RunIDToken {
+				return "0", true
+			}
 			path := filepath.Join(dir, strings.TrimPrefix(token, "$"))
 			if i > 0 && args[i-1] == "-c" {
 				path = TOMLStringInterior(path)
@@ -450,9 +468,44 @@ func nativeLoadCheck(probe ProbeResult, plans Plans) error {
 	if _, err := os.Stat(probe.Executable); err != nil {
 		return nil
 	}
-	if probe.HostID != HostCodex {
+	switch probe.HostID {
+	case HostCodex:
+		return nativeCodexLoadCheck(probe, plans)
+	case HostKiro:
+		return nativeKiroLoadCheck(probe, plans)
+	default:
 		return nil
 	}
+}
+
+// nativeKiroLoadCheck lets Kiro read the agent file. With a file that it cannot
+// use, Kiro does not stop: it starts its default agent, without this Agent's
+// instructions and limits. "agent validate" ends with 0 either way.
+func nativeKiroLoadCheck(probe ProbeResult, plans Plans) error {
+	if probe.Capabilities.Dialect != DialectKiroAgentJSONV2 {
+		return nil
+	}
+	dir, err := os.MkdirTemp("", "a2h-kiro-load-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "agent.json")
+	if err := os.WriteFile(file, kiroAgentCard(plans), 0o600); err != nil {
+		return err
+	}
+	res := runBounded(boundedCommand{Exe: probe.Executable, Args: []string{"agent", "validate", "--path", file}, Env: append(checkProcessEnv(), "KIRO_HOME="+dir)})
+	if res.Err != nil {
+		return fmt.Errorf("%w: Kiro could not check the agent file: %s", ErrLoadCheck, res.reason())
+	}
+	if _, why, bad := strings.Cut(res.Stdout+res.Stderr, " is invalid: "); bad {
+		why, _, _ = strings.Cut(why, "\n")
+		return fmt.Errorf("%w: Kiro does not accept the agent file: %s", ErrLoadCheck, why)
+	}
+	return nil
+}
+
+func nativeCodexLoadCheck(probe ProbeResult, plans Plans) error {
 	raw, ok := ProjectionContent(plans.Projection, "codex-home/config.toml")
 	if !ok {
 		return fmt.Errorf("%w: missing Codex config.toml", ErrLoadCheck)

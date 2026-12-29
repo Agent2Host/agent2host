@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"strconv"
 	"strings"
 )
 
@@ -52,6 +53,32 @@ func HostVersionVerified(hostID, version string) bool {
 		}
 	}
 	return false
+}
+
+// HostVersionAtLeast compares the dotted numbers of a probed version. A version
+// that cannot be read is never new enough.
+func HostVersionAtLeast(version string, want ...int) bool {
+	number, _, _ := strings.Cut(normalizeHostVersion(version), "-")
+	parts := strings.Split(number, ".")
+	for i, n := range want {
+		if i >= len(parts) {
+			return false
+		}
+		got, err := strconv.Atoi(parts[i])
+		if err != nil {
+			return false
+		}
+		if got != n {
+			return got > n
+		}
+	}
+	return true
+}
+
+// HostVersionBefore reports whether a version is known to be older. One that
+// cannot be read is not.
+func HostVersionBefore(version string, want ...int) bool {
+	return HostVersionAtLeast(version, 0) && !HostVersionAtLeast(version, want...)
 }
 
 func normalizeHostVersion(version string) string {

@@ -21,7 +21,12 @@ func TestHostLimitNotices(t *testing.T) {
 			},
 		}
 	}
-	const files, open, blocked = "change files", "still connect", "still block"
+	noRead := func(shell string, write ...string) *space.ResolvedAgentRun {
+		r := run(shell, "allow", write...)
+		r.Permissions.Filesystem.Read = &[]string{}
+		return r
+	}
+	const files, open, blocked, both, neither, elsewhere = "still change files", "still connect", "still block", "still read and change them", "can do neither", "also change files elsewhere"
 	for _, tc := range []struct {
 		host    string
 		sandbox string
@@ -31,10 +36,22 @@ func TestHostLimitNotices(t *testing.T) {
 		{adapter.HostKiro, "unsupported", run("never", "deny"), []string{files, open}},
 		{adapter.HostKiro, "mapped", run("never", "deny"), nil},
 		{adapter.HostKiro, "unsupported", run("on_boundary", "allow"), nil},
-		{adapter.HostAntigravityCLI, "mapped", run("never", "allow"), []string{files, blocked}},
+		{adapter.HostKiro, "unsupported", run("never", "allow", "working_directory"), []string{elsewhere}},
+		{adapter.HostKiro, "unsupported", run("on_boundary", "allow", "working_directory"), nil},
+		{adapter.HostAntigravityCLI, "mapped", run("never", "allow"), []string{blocked}},
+		{adapter.HostAntigravityCLI, "mapped", run("never", "deny"), nil},
 		{adapter.HostAntigravityCLI, "mapped", run("never", "deny", "working_directory"), nil},
 		{adapter.HostClaudeCode, "mapped", run("never", "deny"), nil},
 		{adapter.HostCodex, "mapped", run("never", "deny"), nil},
+		{adapter.HostKiro, "unsupported", noRead("never"), []string{both}},
+		{adapter.HostKiro, "unsupported", noRead("on_boundary"), nil},
+		{adapter.HostAntigravityCLI, "mapped", noRead("never"), []string{blocked}},
+		{adapter.HostClaudeCode, "mapped", noRead("never"), nil},
+		{adapter.HostCodex, "mapped", noRead("never"), nil},
+		{adapter.HostCodex, "mapped", noRead("never", "working_directory"), []string{neither}},
+		{adapter.HostClaudeCode, "mapped", noRead("on_boundary", "working_directory"), []string{neither}},
+		{adapter.HostAntigravityCLI, "mapped", noRead("on_boundary", "working_directory"), []string{neither, blocked}},
+		{adapter.HostKiro, "unsupported", noRead("on_boundary", "working_directory"), nil},
 	} {
 		var b strings.Builder
 		report := compatibility.Report{Decision: "allowed_with_warnings"}

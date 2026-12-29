@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,8 +26,9 @@ func TestSessionHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerGrace = 300 * time.Millisecond
 	r := sampleReport()
-	auth := mustAuth(r, adapter.Plans{Launch: adapter.LaunchPlan{Executable: filepath.Join(home, "host")}})
+	auth := mustAuth(r, adapter.Plans{Launch: adapter.LaunchPlan{Executable: filepath.Join(home, "host"), Worker: os.Getenv("A2H_TEST_SESSION_WORKER"), LeavesCommands: os.Getenv("A2H_TEST_SESSION_LEAVES") != ""}})
 	out, err := Execute(p, auth, r, ExecOpts{
 		Getenv:         os.Getenv,
 		OnHostStarting: func() { fmt.Println("starting") },
@@ -110,6 +112,102 @@ func TestClosedTerminalStillCleansUp(t *testing.T) {
 	s.wantCleanExit(0)
 	if !s.has("saved") {
 		t.Fatal("the Host was not told that the terminal closed, or not waited for")
+	}
+}
+
+// kiro-cli starts kiro-cli-chat and ends at once on SIGTERM. In real sessions
+// kiro-cli-chat then went on working after its session folder was deleted. Here
+// xargs is the worker: it runs a command, and does not end it when it is stopped.
+func TestStopEndsTheWorkerOfALauncher(t *testing.T) {
+	for _, tc := range []struct {
+		name, trap   string
+		launcherOnly bool
+		code         int
+	}{
+		// Exit code 7 comes from the launcher after its worker has ended.
+		{"stopped", "", false, 7},
+		{"stopped, but it is ignored", "trap '' TERM; ", false, 7},
+		{"launcher killed", "", true, 255},
+		{"launcher killed, and a stop is ignored", "trap '' TERM; ", true, 255},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("A2H_TEST_SESSION_WORKER", "xargs")
+			s := startSession(t, "", "echo $$ > launcher; echo 60 > input; ("+tc.trap+"exec xargs sleep < input) &\ntouch ready; wait $!; exit 7", nil)
+			raw, err := os.ReadFile(filepath.Join(s.home, "launcher"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			launcher, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var family []processID
+			for end := time.Now().Add(10 * time.Second); len(family) < 2; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the worker did not start its command")
+				}
+				w := hostWorker{launcher: launcher, name: "xargs"}
+				if w.find(); w.id.pid != 0 {
+					family = append(descendants(w.id.pid), w.id)
+				}
+			}
+			target := s.pid
+			if tc.launcherOnly {
+				time.Sleep(5 * workerPoll) // until Agent2Host has seen the worker too
+				target = launcher
+			}
+			if err := syscall.Kill(target, syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			s.wantCleanExit(tc.code)
+			if anyAlive(family) {
+				t.Fatal("the worker or its command outlived the session")
+			}
+		})
+	}
+}
+
+// In real sessions a command that Codex ran went on after Codex had been told to
+// stop, and after its window was closed. After a normal end a command that is
+// still there was left by the Agent on purpose.
+func TestStopEndsTheCommandsOfAHost(t *testing.T) {
+	t.Setenv("A2H_TEST_SESSION_LEAVES", "1")
+	for _, tc := range []struct {
+		name string
+		sig  syscall.Signal
+		left bool
+	}{
+		{"stopped", syscall.SIGTERM, false},
+		{"window closed", syscall.SIGHUP, false},
+		{"normal end", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := startSession(t, "", "trap 'exit 5' TERM HUP\nsleep 60 &\necho $! > command; touch ready\nwhile [ ! -e go ]; do sleep 0.05; done; exit 5", nil)
+			raw, err := os.ReadFile(filepath.Join(s.home, "command"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			command := processID{pid: pid, started: processStarted(pid)}
+			if !command.alive() {
+				t.Fatal("the command does not run")
+			}
+			if tc.sig == 0 {
+				err = os.WriteFile(filepath.Join(s.home, "go"), nil, 0o644)
+			} else {
+				err = syscall.Kill(s.pid, tc.sig)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.wantCleanExit(5)
+			if command.alive() != tc.left {
+				t.Fatalf("command still runs: %v, want %v", command.alive(), tc.left)
+			}
+		})
 	}
 }
 

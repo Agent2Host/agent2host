@@ -14,7 +14,7 @@ import (
 // with its own ~/.claude settings and login. Session files live in the run
 // workspace and are loaded through --add-dir:
 //
-//	$A2H_WORKSPACE/.claude/agents/<id>.md
+//	$A2H_WORKSPACE/.claude/agents/a2h-<id>.md
 //	$A2H_WORKSPACE/.claude/skills/<id>/SKILL.md
 //	$A2H_WORKSPACE/CLAUDE.md
 //
@@ -28,6 +28,10 @@ const (
 	SkillsDirRel = ".claude/skills"
 	EnvConfig    = "CLAUDE_CONFIG_DIR"
 )
+
+func agentCardRel(run *space.ResolvedAgentRun) string {
+	return AgentsDirRel + "/" + adapter.ClaudeSessionAgent(run.AgentID) + ".md"
+}
 
 func claudeIntent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapter.ControlIntent {
 	if run == nil || !probe.Found {
@@ -81,12 +85,12 @@ func claudeSecretRefs(run *space.ResolvedAgentRun, report compatibility.Report) 
 	return refs
 }
 
-func projectClaude(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
-	settings, mcpJSON, extra := claudeHostFiles(run, report, pctx)
+func projectClaude(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan, pctx adapter.ProjectionContext, fence bool) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
+	settings, mcpJSON, extra := claudeHostFiles(run, report, pctx, fence)
 	files = append(files, extra...)
 	// Replace the sole agent card. Omit a tools list so Claude keeps its
 	// native tools; Agent scope stays in settings.json permission rules.
-	cardRel := AgentsDirRel + "/" + run.AgentID + ".md"
+	cardRel := agentCardRel(run)
 	replaced := false
 	for i, f := range files {
 		if f.RelPath == cardRel {
@@ -103,33 +107,27 @@ func projectClaude(run *space.ResolvedAgentRun, report compatibility.Report, fil
 	files = append(files, adapter.ProjectionFile{
 		RelPath: SettingsRel, Class: adapter.DestHostPrivate, Content: settings, FromContent: "adapter:claude-settings",
 	})
-	if len(mcpJSON) == 0 && len(adapter.IncludedMCPServers(report)) > 0 {
-		mcpJSON = []byte("{\n  \"mcpServers\": {}\n}\n")
-	}
-	if len(mcpJSON) > 0 {
-		files = append(files, adapter.ProjectionFile{
-			RelPath: MCPRel, Class: adapter.DestHostPrivate, Content: mcpJSON, FromContent: "adapter:claude-mcp",
-		})
-	}
+	files = append(files, adapter.ProjectionFile{
+		RelPath: MCPRel, Class: adapter.DestHostPrivate, Content: mcpJSON, FromContent: "adapter:claude-mcp",
+	})
 	overlayDir := adapter.PrivateToken + "/" + HomeDirRel
 	settingsPath := overlayDir + "/settings.json"
 	args := []string{
-		"--agent", run.AgentID,
+		"--agent", adapter.ClaudeSessionAgent(run.AgentID),
 		"--settings", settingsPath,
 		"--add-dir", adapter.WorkspaceToken,
 	}
 	if denied := claudeDisallowedTools(run); denied != "" {
 		args = append(args, "--disallowedTools", denied)
 	}
-	if len(mcpJSON) > 0 {
-		args = append(args, "--strict-mcp-config", "--mcp-config", overlayDir+"/mcp.json")
-	}
-	lp.Args = args
+	// Also for an Agent without tool servers: otherwise Claude Code loads the
+	// project's and the user's servers.
+	lp.Args = append(args, "--strict-mcp-config", "--mcp-config", overlayDir+"/mcp.json")
 	return files, lp
 }
 
-func claudeHostFiles(run *space.ResolvedAgentRun, report compatibility.Report, pctx adapter.ProjectionContext) (settings, mcpJSON []byte, extras []adapter.ProjectionFile) {
-	deny, ask, allow := claudePermissionRules(run, report, pctx)
+func claudeHostFiles(run *space.ResolvedAgentRun, report compatibility.Report, pctx adapter.ProjectionContext, fence bool) (settings, mcpJSON []byte, extras []adapter.ProjectionFile) {
+	deny, ask, allow := claudePermissionRules(run, report, pctx, fence)
 	sandbox := map[string]any{
 		"enabled":                  true,
 		"failIfUnavailable":        true,
@@ -137,10 +135,13 @@ func claudeHostFiles(run *space.ResolvedAgentRun, report compatibility.Report, p
 	}
 	// Network deny must close the sandbox egress, not only the built-in web tools.
 	// Allow leaves sandbox.network unset so Claude's permission mode can admit hosts.
+	// The denied domains also cover the connections that the Monitor tool opens
+	// itself.
 	if adapter.NetworkDenied(run) {
 		sandbox["network"] = map[string]any{
 			"strictAllowlist": true,
 			"allowedDomains":  []string{},
+			"deniedDomains":   []string{"*"},
 		}
 	}
 	// Claude Code default autoAllowBashIfSandboxed=true skips bare ask:["Bash"]
@@ -150,34 +151,46 @@ func claudeHostFiles(run *space.ResolvedAgentRun, report compatibility.Report, p
 	if claudeShellAskFloor(run) {
 		sandbox["autoAllowBashIfSandboxed"] = false
 	}
-	filesystem := map[string]any{}
-	// OS-level Bash-subprocess read fence. Independent of permissions.deny
-	// (Read/Edit/Grep run in the Host process and bypass this layer). Known
-	// denyRead bugs exist; this is partial protection, not a workspace whitelist.
-	if adapter.ClaudeShouldDenyHomeReads(pctx) {
-		filesystem["denyRead"] = []string{"~/"}
-		filesystem["allowRead"] = []string{"."}
+	filesystem := map[string]any{"denyWrite": claudeDenyWrite(run)}
+	denyRead, allowRead := claudeShellReads(run, pctx)
+	if len(denyRead) > 0 {
+		filesystem["denyRead"] = denyRead
 	}
-	if denyWrite := claudeDenyWrite(run); len(denyWrite) > 0 {
-		filesystem["denyWrite"] = denyWrite
+	if len(allowRead) > 0 {
+		filesystem["allowRead"] = allowRead
 	}
-	if len(filesystem) > 0 {
-		sandbox["filesystem"] = filesystem
+	sandbox["filesystem"] = filesystem
+	permissions := map[string]any{
+		"defaultMode": "default",
+		"deny":        deny,
+		"ask":         ask,
+		"allow":       allow,
 	}
-	set := map[string]any{
-		"sandbox": sandbox,
-		"permissions": map[string]any{
-			"defaultMode": "default",
-			"deny":        deny,
-			"ask":         ask,
-			"allow":       allow,
-		},
+	if fence {
+		permissions["blockWritesOutsideWorkingDirectories"] = true
 	}
+	set := map[string]any{"sandbox": sandbox, "permissions": permissions}
 	hooks, hookFiles := claudeHooks(run, report)
+	if !adapter.FSWriteAllowed(run) {
+		hooks[claudeWorktreeEvent] = claudeWorktreeGuard()
+	}
 	if len(hooks) > 0 {
 		set["hooks"] = hooks
+		// The user's or the project's settings can turn all hooks off.
+		set["disableAllHooks"] = false
 	}
 	extras = append(extras, hookFiles...)
+	// The user's or the project's settings can turn a Skill off by its name.
+	if skills := claudeSkillSwitches(run, report); len(skills) > 0 {
+		set["skillOverrides"] = skills
+	}
+	if len(pctx.TurnedOff) > 0 {
+		plugins := map[string]bool{}
+		for _, id := range pctx.TurnedOff {
+			plugins[id] = false
+		}
+		set["enabledPlugins"] = plugins
+	}
 	settings, _ = json.MarshalIndent(set, "", "  ")
 	settings = append(settings, '\n')
 
@@ -202,20 +215,61 @@ func claudeHostFiles(run *space.ResolvedAgentRun, report compatibility.Report, p
 			extras = append(extras, adapter.File(f, run, f, nil))
 		}
 	}
-	if len(servers) > 0 || len(run.MCPServers) > 0 {
-		mcpJSON, _ = json.MarshalIndent(map[string]any{"mcpServers": servers}, "", "  ")
-		mcpJSON = append(mcpJSON, '\n')
-	}
+	mcpJSON, _ = json.MarshalIndent(map[string]any{"mcpServers": servers}, "", "  ")
+	mcpJSON = append(mcpJSON, '\n')
 	return settings, mcpJSON, extras
 }
 
-// claudeDenyWrite closes the project folder for shell commands. Permission
-// rules only stop the Write and Edit tools.
+func claudeSkillSwitches(run *space.ResolvedAgentRun, report compatibility.Report) map[string]string {
+	keep, out := adapter.IncludedSkills(report), map[string]string{}
+	for _, sk := range run.Skills {
+		if keep[sk.ID] {
+			out[sk.ID] = "on"
+		}
+	}
+	return out
+}
+
+// claudeShellReads is the sandbox's read fence for shell commands. The Read,
+// Glob and Grep rules do not cover those. Known denyRead bugs exist; this is
+// partial protection, not a workspace whitelist.
+func claudeShellReads(run *space.ResolvedAgentRun, pctx adapter.ProjectionContext) (deny, allow []string) {
+	if adapter.ClaudeShouldDenyHomeReads(pctx) {
+		deny, allow = []string{"~/"}, []string{"."}
+	}
+	if !adapter.FSReadAllowed(run) {
+		deny, allow = append(deny, adapter.WorkingDirToken), nil
+	}
+	return deny, allow
+}
+
+// claudeDenyWrite lists what shell commands may not change. Permission rules
+// only stop the file tools. The session's own folder is always in the list:
+// Claude Code opens it with --add-dir, and a changed hook script would no longer
+// protect anything.
 func claudeDenyWrite(run *space.ResolvedAgentRun) []string {
 	if adapter.FSWriteAllowed(run) {
-		return nil
+		return []string{adapter.WorkspaceToken}
 	}
-	return []string{adapter.WorkingDirToken}
+	return []string{adapter.WorkspaceToken, adapter.WorkingDirToken}
+}
+
+// claudeWriteFence reports whether this Claude Code has the setting that keeps
+// the file tools inside the session's folders, whatever any settings file
+// allows. Without it, the rules "Write" and "Edit" cover every path.
+func claudeWriteFence(version string) bool {
+	return adapter.HostVersionAtLeast(version, 2, 1, 314)
+}
+
+const claudeWorktreeEvent = "WorktreeCreate"
+
+// claudeWorktreeGuard stops new worktrees for an Agent without write access. A
+// worktree is a folder in the project. Claude Code creates it without asking
+// and outside the sandbox, also for a subagent that the project defines.
+func claudeWorktreeGuard() []any {
+	return []any{map[string]any{"hooks": []any{map[string]any{
+		"type": "command", "command": adapter.BlockingHook("this Agent has no write access."),
+	}}}}
 }
 
 func claudeShellApproval(run *space.ResolvedAgentRun) string {
@@ -236,24 +290,40 @@ func claudeShellAskFloor(run *space.ResolvedAgentRun) bool {
 	}
 }
 
-func claudePermissionRules(run *space.ResolvedAgentRun, report compatibility.Report, pctx adapter.ProjectionContext) (deny, ask, allow []string) {
-	deny = []string{}
+// claudeOutsideTools act on the user's browser, screen and editor. Claude Code
+// (2.1.358) adds these tool servers to a session itself, and --strict-mcp-config
+// does not stop it. It asked nothing before it used the browser for an Agent
+// without network access.
+var claudeOutsideTools = []string{"mcp__claude-in-chrome", "mcp__computer-use", "mcp__ide__executeCode"}
+
+func claudePermissionRules(run *space.ResolvedAgentRun, report compatibility.Report, pctx adapter.ProjectionContext, fence bool) (deny, ask, allow []string) {
+	deny = append([]string{}, claudeOutsideTools...)
 	ask = []string{}
 	allow = []string{}
+	if adapter.HasLimits(run) {
+		// Claude Code sends messages to the user's other sessions without
+		// asking, also to those on other machines and in the cloud.
+		deny = append(deny, "SendMessage", "ListAgents")
+	}
 	// Network deny is approximate: WebFetch/WebSearch + common curl/wget/nc Bash
 	// shapes. Other shell/MCP/browser exits may remain open — adapter.Assess must not
 	// overclaim complete isolation.
 	if adapter.NetworkDenied(run) {
 		deny = append(deny,
-			"WebFetch", "WebSearch",
+			"WebFetch", "WebSearch", "Artifact", "RemoteTrigger",
 			"Bash(curl *)", "Bash(wget *)", "Bash(nc *)", "Bash(ncat *)",
 		)
+		// This server publishes pages on the web. An Agent's own server with the
+		// name takes its place.
+		if _, own := run.MCPServers["claude-artifacts"]; !own {
+			deny = append(deny, "mcp__claude-artifacts")
+		}
 	} else {
 		allow = append(allow, "WebFetch", "WebSearch")
 	}
 	switch claudeShellApproval(run) {
 	case "always", "on_boundary":
-		ask = append(ask, "Bash")
+		ask = append(ask, "Bash", "PowerShell")
 	case "never":
 		allow = append(allow, "Bash")
 	}
@@ -262,18 +332,24 @@ func claudePermissionRules(run *space.ResolvedAgentRun, report compatibility.Rep
 	if adapter.FSReadAllowed(run) {
 		allow = append(allow, "Read", "Glob", "Grep")
 	} else {
-		deny = append(deny, "Read", "Glob", "Grep")
+		deny = append(deny, "Read", "Glob", "Grep", "LSP")
 	}
 	if adapter.FSWriteAllowed(run) {
-		allow = append(allow, "Write", "Edit")
+		if fence {
+			allow = append(allow, "Write", "Edit")
+		} else {
+			// Edit rules also cover the other tools that write files.
+			allow = append(allow, "Edit(./**)")
+		}
+		deny = append(deny, "Edit(/"+adapter.GlobToken(adapter.WorkspaceToken)+"/**)")
 	} else {
-		deny = append(deny, "Write", "Edit")
+		deny = append(deny, "Write", "Edit", "NotebookEdit")
 	}
 	// Allow only declared MCP tools. Do not deny mcp__<id>__*: Host deny
 	// wins across scopes and would hide the allowlisted tools too.
 	for _, sid := range adapter.IncludedMCPServerIDs(run, report) {
 		for _, tool := range run.MCPServers[sid].Tools {
-			allow = append(allow, "mcp__"+sid+"__"+tool.Name)
+			allow = append(allow, adapter.ClaudeToolName(sid, tool.Name))
 		}
 	}
 	if adapter.ClaudeShouldDenyHomeReads(pctx) {
@@ -292,7 +368,7 @@ func claudeDisallowedTools(run *space.ResolvedAgentRun) string {
 func claudeAgentCard(run *space.ResolvedAgentRun) []byte {
 	var b strings.Builder
 	b.WriteString("---\nname: ")
-	b.WriteString(adapter.YAMLScalar(run.AgentID))
+	b.WriteString(adapter.YAMLScalar(adapter.ClaudeSessionAgent(run.AgentID)))
 	b.WriteString("\ndescription: ")
 	b.WriteString(adapter.YAMLScalar(run.Description))
 	b.WriteString("\n---\n\n# ")

@@ -67,11 +67,11 @@ func deliveredHooks(hostID string, doc map[string]any) map[string][]deliveredCom
 		if !ok || event == "" || entry["type"] != "command" {
 			return
 		}
-		command, _ := entry["command"].(string)
-		// Agent2Host's own hook. The Kiro check confirms that it is there.
-		if guard, ok := KiroWriteGuard(); ok && hostID == HostKiro && event == HookBeforeToolCall && command == guard {
+		// Only Agent2Host's own checks name a tool. The Kiro check confirms them.
+		if _, own := entry["matcher"]; own && hostID == HostKiro && event == HookBeforeToolCall {
 			return
 		}
+		command, _ := entry["command"].(string)
 		out[event] = append(out[event], deliveredCommand{command: command, env: mapKeys(entry["env"])})
 	}
 	grouped := func(event string, groups any) {
@@ -96,6 +96,9 @@ func deliveredHooks(hostID string, doc map[string]any) map[string][]deliveredCom
 		names := mapKeys(doc)
 		sort.Strings(names)
 		for _, key := range names {
+			if key == AntigravityMessageHook {
+				continue // Agent2Host's own. The Antigravity check confirms it.
+			}
 			named, _ := doc[key].(map[string]any)
 			for name, event := range native {
 				if event == HookBeforeToolCall || event == HookAfterToolCall {
@@ -140,7 +143,7 @@ func deliveredServers(hostID string, doc map[string]any) map[string]deliveredCom
 	out := map[string]deliveredCommand{}
 	for id, raw := range servers {
 		entry, _ := raw.(map[string]any)
-		if hostID == HostCodex && codexDisabledServer(entry) {
+		if hostID == HostCodex && CodexServerOff(entry) {
 			continue
 		}
 		srv := deliveredCommand{args: stringList(entry["args"]), env: mapKeys(entry["env"])}

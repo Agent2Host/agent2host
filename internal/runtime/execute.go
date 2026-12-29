@@ -183,7 +183,7 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 			return out.fail(ClassPreLaunch, "work_root", err)
 		}
 	}
-	if err := recheckSession(p, cmd); err != nil {
+	if err := recheckSession(p, plans, cmd, x.report.Host.Version); err != nil {
 		return out.fail(ClassPreLaunch, "session_conflict", err)
 	}
 	select {
@@ -195,7 +195,7 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 	if opts.OnHostStarting != nil {
 		opts.OnHostStarting()
 	}
-	process, runErr := runHostProcessFn(cmd)
+	process, runErr := runHostProcessFn(cmd, plans.Launch)
 	out.Interrupted = process.Interrupted
 	if cmd.ProcessState != nil {
 		out.ExitCode = cmd.ProcessState.ExitCode()
@@ -210,10 +210,16 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 // recheckSession repeats the preflight on the final command. Codex is also
 // asked which tool servers it would load, with the arguments, environment and
 // folder it is about to get.
-func recheckSession(p Prepared, cmd *exec.Cmd) error {
-	err := adapter.CheckNameConflicts(adapter.PreflightInput{
-		HostID: p.HostID, WorkRoot: p.WorkingDir, UserHome: p.UserHome, AgentID: p.AgentID, SkillIDs: p.SkillIDs,
-	})
+func recheckSession(p Prepared, plans adapter.Plans, cmd *exec.Cmd, hostVersion string) error {
+	in := adapter.PreflightInput{
+		HostID: p.HostID, HostVersion: hostVersion, Executable: cmd.Path, WorkRoot: p.WorkingDir, UserHome: p.UserHome,
+		AgentID: p.AgentID, SkillIDs: p.SkillIDs, AskEveryCommand: plans.Launch.AskEveryCommand,
+		Subagents: adapter.AntigravityOffersSubagents(plans.Projection),
+	}
+	err := adapter.CheckSession(in)
+	if err == nil {
+		err = adapter.CheckSwitches(in, plans.Launch.TurnedOff)
+	}
 	if err != nil || p.HostID != adapter.HostCodex || !adapter.CodexSessionArgs(cmd.Args) {
 		return err
 	}
