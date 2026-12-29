@@ -58,7 +58,7 @@ func TestGrokGitIdentity(t *testing.T) {
 `)
 	writeTestFile(t, filepath.Join(p.UserHome, ".git-credentials"), "forbidden")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(p.UserHome, ".git-credentials"))
-	if err := prepareGrokGitIdentity(p, ""); err != nil {
+	if err := prepareGrokGitConfig(p, "", false); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(home, ".gitconfig")
@@ -97,7 +97,7 @@ func TestGrokGitIdentityFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(p.Private, adapter.GrokUserHomeRel, ".gitconfig")
-	if err := prepareGrokGitIdentity(p, ""); err != nil {
+	if err := prepareGrokGitConfig(p, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
@@ -105,13 +105,113 @@ func TestGrokGitIdentityFallback(t *testing.T) {
 	}
 	xdg := t.TempDir()
 	writeTestFile(t, filepath.Join(xdg, "git/config"), "[broken global config\n")
-	if err := prepareGrokGitIdentity(p, xdg); err != nil {
+	if err := prepareGrokGitConfig(p, xdg, false); err == nil || !strings.Contains(err.Error(), "global Git") {
+		t.Fatalf("writable session silently dropped broken Git settings: %v", err)
+	}
+	if err := prepareGrokGitConfig(p, xdg, true); err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(file); err != nil || string(raw) != noGuessedIdentity {
+	if raw, err := os.ReadFile(file); err != nil || string(raw) != "[user]\n\tuseconfigonly = \"true\"\n" {
 		t.Fatalf("expected safe fallback: %s %v", raw, err)
 	}
-	if got := gitIdentityConfig("global\x00user.name\nFirst\n[credential]\nhelper=forbidden\x00"); got != noGuessedIdentity {
+	if got := parseGrokGitSettings("global\x00user.name\nFirst\n[credential]\nhelper=forbidden\x00"); got != nil {
 		t.Fatal("accepted multiline Git identity")
+	}
+}
+
+func TestGrokGitStaging(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		t.Skip("system Git unavailable")
+	}
+	for _, variant := range []string{"defaults", "xdg", "explicit", "lfs", "untrusted filter", "missing helper"} {
+		t.Run(variant, func(t *testing.T) {
+			p := Prepared{HostID: adapter.HostGrok, WorkingDir: t.TempDir(), UserHome: t.TempDir(), Private: t.TempDir()}
+			if err := prepareNativeSession(p); err != nil {
+				t.Fatal(err)
+			}
+			session := filepath.Join(p.Private, adapter.GrokUserHomeRel)
+			path := "/usr/bin:/bin"
+			if variant == "lfs" {
+				lfs, err := exec.LookPath("git-lfs")
+				if err != nil {
+					t.Skip("git-lfs unavailable")
+				}
+				path = filepath.Dir(lfs) + ":" + path
+			}
+			if variant == "missing helper" {
+				path = t.TempDir()
+			}
+			run := func(args ...string) (string, error) {
+				cmd := exec.Command("/usr/bin/git", args...)
+				cmd.Dir = p.WorkingDir
+				cmd.Env = []string{"HOME=" + session, "PATH=" + path, "GIT_CONFIG_NOSYSTEM=1"}
+				data, err := cmd.CombinedOutput()
+				return string(data), err
+			}
+			git := func(args ...string) string {
+				t.Helper()
+				out, err := run(args...)
+				if err != nil {
+					t.Fatalf("git %v: %v %s", args, err, out)
+				}
+				return out
+			}
+			git("init", "-q")
+			xdg := filepath.Join(p.UserHome, ".config")
+			if variant == "xdg" {
+				xdg = filepath.Join(t.TempDir(), "Git settings")
+			}
+			ignore := filepath.Join(xdg, "git/ignore")
+			attrs := filepath.Join(xdg, "git/attributes")
+			const lfs = `[filter "lfs"]
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge --skip -- %f
+	process = git-lfs filter-process --skip
+	required = true
+`
+			switch variant {
+			case "explicit":
+				writeTestFile(t, ignore, "keep.txt\n")
+				ignore = filepath.Join(p.UserHome, ".gitignore_global")
+				attrs = filepath.Join(p.UserHome, "global attributes")
+				writeTestFile(t, filepath.Join(p.UserHome, ".gitconfig"), "[include]\n path = ~/rules\n")
+				writeTestFile(t, filepath.Join(p.UserHome, "rules"), "[core]\n excludesFile = ~/.gitignore_global\n attributesFile = \""+attrs+"\"\n")
+			case "lfs", "missing helper":
+				writeTestFile(t, filepath.Join(xdg, "git/config"), lfs)
+			case "untrusted filter":
+				writeTestFile(t, filepath.Join(p.UserHome, ".gitconfig"), strings.Replace(lfs, "git-lfs filter-process --skip", "echo forbidden", 1))
+			}
+			writeTestFile(t, ignore, ".env.local\n.claude/settings.local.json\n")
+			writeTestFile(t, attrs, "*.bin filter=lfs -text\n")
+			for _, name := range []string{".env.local", ".claude/settings.local.json", "keep.txt"} {
+				writeTestFile(t, filepath.Join(p.WorkingDir, name), "fixture\n")
+			}
+			if err := prepareGrokGitConfig(p, xdg, false); err != nil {
+				t.Fatal(err)
+			}
+			git("add", "-A")
+			if got := git("ls-files"); got != "keep.txt\n" {
+				t.Fatalf("unexpected staged files: %s", got)
+			}
+			if got := git("check-attr", "filter", "--", "large.bin"); got != "large.bin: filter: lfs\n" {
+				t.Fatal(got)
+			}
+			writeTestFile(t, filepath.Join(p.WorkingDir, "large.bin"), strings.Repeat("X", 3<<20))
+			switch variant {
+			case "lfs":
+				git("add", "large.bin")
+				ptr := git("cat-file", "blob", ":large.bin")
+				if !strings.HasPrefix(ptr, "version https://git-lfs.github.com/spec/v1\noid sha256:") || !strings.HasSuffix(ptr, "size 3145728\n") || len(ptr) > 160 {
+					t.Fatalf("expected LFS pointer, got %d bytes", len(ptr))
+				}
+			case "untrusted filter", "missing helper":
+				if got := git("config", "--global", "--list"); strings.Contains(got, "forbidden") {
+					t.Fatal("copied a custom LFS command")
+				}
+				if _, err := run("add", "large.bin"); err == nil || git("ls-files", "large.bin") != "" {
+					t.Fatal("staged raw bytes when the required LFS filter could not run")
+				}
+			}
+		})
 	}
 }

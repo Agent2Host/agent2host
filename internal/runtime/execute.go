@@ -197,7 +197,7 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 		if err := adapter.VerifyGrokTrust(plans.Launch, p.WorkingDir); err != nil {
 			return out.fail(ClassPreLaunch, "session_conflict", err)
 		}
-		if err := prepareGrokGitIdentity(p, lookupEnv(opts.Getenv, "XDG_CONFIG_HOME")); err != nil {
+		if err := prepareGrokGitConfig(p, lookupEnv(opts.Getenv, "XDG_CONFIG_HOME"), plans.Launch.ReadOnly); err != nil {
 			return out.fail(ClassInfra, "native_home", err)
 		}
 	}

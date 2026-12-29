@@ -238,11 +238,17 @@ func checkGrokInspection(raw string, probe ProbeResult, np NativeProjectionPlan,
 		}
 	}
 	if p.MCPManagedServersOnly != "enforced" || !locked["alwaysApprove"] || !locked["projectMcpServers"] ||
-		len(p.Skipped) != 0 || len(info.MCPConfigProblems) != 0 || !grokWarningsOK(info.ConfigWarnings, probe, np) {
+		len(p.Skipped) != 0 || len(info.MCPConfigProblems) != 0 {
 		return fmt.Errorf("%w: Grok did not accept the session's tool restrictions", ErrLoadCheck)
 	}
 	if !grokPermissionsMatch(np, root, p.Loaded, p.Sources) {
-		return fmt.Errorf("%w: Grok did not load the expected permission rules from the session's requirements.toml", ErrLoadCheck)
+		if grokClaudeMarkerEnabled(np) {
+			return fmt.Errorf("%w: Grok %s could not verify isolation from Claude Code grants: permission count or sources differ from the session's requirements.toml", ErrLoadCheck, info.GrokVersion)
+		}
+		return fmt.Errorf("%w: Grok %s did not load the expected permission rules from the session's requirements.toml", ErrLoadCheck, info.GrokVersion)
+	}
+	if !grokWarningsOK(info.ConfigWarnings, np) {
+		return fmt.Errorf("%w: Grok %s reported an unexpected session configuration warning", ErrLoadCheck, info.GrokVersion)
 	}
 	if len(info.ExternalCompat.Cells) == 0 {
 		return fmt.Errorf("%w: Grok did not report other Host integrations", ErrLoadCheck)
@@ -268,22 +274,25 @@ func checkGrokInspection(raw string, probe ProbeResult, np NativeProjectionPlan,
 	return nil
 }
 
-// The unified build flags its documented import marker as an unknown
-// field even when it suppresses the synthetic grants. No other diagnostic
-// is accepted. Always require the independent permission check as well.
-func grokWarningsOK(warnings []json.RawMessage, probe ProbeResult, np NativeProjectionPlan) bool {
-	if len(warnings) == 0 {
-		return true
-	}
-	if len(warnings) != 1 || probe.HostVersion != GrokTestedBuild {
-		return false
-	}
+func grokClaudeMarkerEnabled(np NativeProjectionPlan) bool {
 	raw, _ := ProjectionContent(np, grokConfig)
 	config, err := ParseTOMLMap(raw)
 	compat, _ := TOMLTable(config, "claude_compat")
+	return err == nil && compat["imported"] == true
+}
+
+// Some builds flag the import marker even when they honor it. Accept only
+// this exact diagnostic after verifying that none of the synthetic grants
+// reached the session. The version number cannot establish that behavior.
+func grokWarningsOK(warnings []json.RawMessage, np NativeProjectionPlan) bool {
+	if len(warnings) == 0 {
+		return true
+	}
+	if len(warnings) != 1 || !grokClaudeMarkerEnabled(np) {
+		return false
+	}
 	var warning map[string]string
-	return err == nil && compat["imported"] == true &&
-		json.Unmarshal(warnings[0], &warning) == nil && len(warning) == 4 &&
+	return json.Unmarshal(warnings[0], &warning) == nil && len(warning) == 4 &&
 		warning["target"] == "configKey" && warning["path"] == "claude_compat" &&
 		warning["kind"] == "unknown-field" && warning["reason"] == "unrecognized config key"
 }

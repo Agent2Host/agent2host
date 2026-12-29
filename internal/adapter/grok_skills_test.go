@@ -24,6 +24,16 @@ func TestGrokProjectSkillNames(t *testing.T) {
 		{".grok/commands/alt.md", `name: "C\u004fDE\u005fREVIEW"`, true},
 		{".grok/commands/alt.md", "name: unused\nname: Code--Review", true},
 		{".grok/skills/alt/SKILL.md", "name: Code_Review\nbad: [", true},
+		{".grok/skills/alt/SKILL.md", `name: "C\u004fDE_REVIEW"` + "\nbad: [", true},
+		{".grok/skills/alt/SKILL.md", `name: "code\x2dreview"` + "\nbad: [", true},
+		{".grok/skills/alt/SKILL.md", "name: 'code''review'\nbad: [", true},
+		{".grok/skills/alt/SKILL.md", `name: "code\u00a0review"` + "\nbad: [", true},
+		{".grok/commands/alt.md", `"na\u006de": Code_Review` + "\nbad: [", true},
+		{".grok/skills/alt/SKILL.md", "name: Code # review\nbad: [", true},
+		{".grok/skills/alt/SKILL.md", "name: Code_Review\nnested:\n  name: Other\nbad: [", true},
+		{".grok/skills/alt/SKILL.md", "name: Code # review", false},
+		{".grok/commands/alt.md", "# Usage\n\nSee [docs](https://example.invalid)", false},
+		{".grok/commands/code-review.md", "# Usage", true},
 		{".grok/skills/alt/SKILL.md", "tag: &id code_review\nname: *id", true},
 		{".grok/skills/Code_Review/SKILL.md", "name: '  '", true},
 		{".agents/commands/code-review.md", "name: ___", true},
@@ -59,12 +69,27 @@ func TestGrokProjectSkillNames(t *testing.T) {
 	}
 }
 
+func TestGrokMalformedSkillFrontmatter(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".grok/skills/other/SKILL.md")
+	put(t, path, "---\nname: different\nbad: [\n---\n")
+	in := PreflightInput{HostID: HostGrok, WorkRoot: root}
+	if err := CheckSession(in); err != nil {
+		t.Fatalf("Agent without Skills: %v", err)
+	}
+	in.SkillIDs = []string{"code-review"}
+	err := CheckSession(in)
+	if !errors.Is(err, ErrSessionConflict) || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "frontmatter") {
+		t.Fatalf("expected actionable frontmatter error, got %v", err)
+	}
+}
+
 func TestGrokSkillBOMUsesFileName(t *testing.T) {
 	const header = "---\nname: Code Review\n---\n"
-	if got := grokDeclaredSkillName([]byte("\ufeff" + header)); got != "" {
+	if got, ok := grokDeclaredSkillName([]byte("\ufeff" + header)); !ok || got != "" {
 		t.Errorf("BOM overrides filename: %q", got)
 	}
-	if got := grokDeclaredSkillName([]byte(" \n" + header)); got != "code-review" {
+	if got, ok := grokDeclaredSkillName([]byte(" \n" + header)); !ok || got != "code-review" {
 		t.Errorf("leading spaces hid name: %q", got)
 	}
 }

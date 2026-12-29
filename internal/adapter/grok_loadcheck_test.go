@@ -81,7 +81,7 @@ deny = ["Agent"]
 	}
 }
 
-func grokStub(t *testing.T, version, help string) string {
+func grokStub(t *testing.T, version, help, inspection string) string {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "grok")
 	script := `#!/bin/sh
@@ -106,7 +106,7 @@ case "$*" in
     test ! -e "$GROK_HOME/../mcp/server.py"
     test -s "$GROK_HOME/skills/notes/SKILL.md"
     case "$*" in
-      *" inspect --json") echo '` + grokTestInspect + `' | sed "s|/inspection/.a2h-grok|$GROK_HOME|" ;;
+      *" inspect --json") echo '` + inspection + `' | sed "s|/inspection/.a2h-grok|$GROK_HOME|" ;;
       *" mcp list --json") echo '` + grokTestServers + `' ;;
       *) exit 1 ;;
     esac ;;
@@ -129,7 +129,7 @@ func TestGrokProbeAndInspectionAreIsolated(t *testing.T) {
 	for _, k := range []string{"XAI_API_KEY", "GROK_AUTH", "GROK_CONFIG", "GROK_AUTH_PATH", "A2H_TEST_TOKEN"} {
 		t.Setenv(k, "private")
 	}
-	exe := grokStub(t, grokTestVersion, grokTestHelp)
+	exe := grokStub(t, grokTestVersion, grokTestHelp, grokTestInspect)
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	look := func(file string) (string, error) {
@@ -159,7 +159,7 @@ func TestGrokReadOnlyCheckWithTemporaryHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", home)
-	exe := grokStub(t, grokTestVersion, grokTestHelp)
+	exe := grokStub(t, grokTestVersion, grokTestHelp, grokTestInspect)
 	script, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestGrokProbeRequiresProductAndFlags(t *testing.T) {
 		{grokTestVersion, strings.Replace(grokTestHelp, "--no-leader", "--no-leader-x", 1)},
 		{grokTestVersion, strings.Replace(grokTestHelp, "--sandbox", "--sandbox-off", 1)},
 	} {
-		exe := grokStub(t, tc.version, tc.help)
+		exe := grokStub(t, tc.version, tc.help, grokTestInspect)
 		p, err := ProbeBinary(HostGrok, "grok", func(string) (string, error) { return exe, nil }, nil)
 		if err != nil || !p.Found || p.Capabilities.Satisfied() {
 			t.Fatalf("accepted %q %q: %+v, %v", tc.version, tc.help, p, err)
@@ -334,12 +334,23 @@ func TestGrokClaudeMarkerRequiresIndependentPermissionCheck(t *testing.T) {
 			t.Errorf("ignored unexpected diagnostic or permissions: %v", err)
 		}
 	}
-	p.HostVersion = grokTestVersion
-	if err := check(raw); !errors.Is(err, ErrLoadCheck) {
-		t.Fatal("accepted diagnostic on unverified build")
-	}
-	p.Executable = grokStub(t, grokTestVersion, grokTestHelp)
+	// The stub verifies that the native check places synthetic grants in
+	// the inspection HOME. A version change alone cannot invalidate the
+	// known diagnostic, or excuse failed isolation on the newer build.
+	p.HostVersion = "grok 2.0.26 (new-build, public 1.0.117) [unified]"
+	newer := strings.Replace(raw, "2.0.25", "2.0.26", 1)
+	p.Executable = grokStub(t, p.HostVersion, grokTestHelp, newer)
 	if err := nativeGrokLoadCheck(p, plans); err != nil {
 		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		strings.Replace(newer, "unrecognized config key", "invalid value", 1),
+		strings.Replace(newer, diagnostic, diagnostic+","+diagnostic, 1),
+		strings.Replace(newer, "requirements.toml (requirements)", "settings.json (settings)", 1),
+		strings.Replace(newer, `"loaded":3`, `"loaded":7`, 1),
+	} {
+		if err := check(bad); !errors.Is(err, ErrLoadCheck) || !strings.Contains(err.Error(), "2.0.26") {
+			t.Errorf("expected a version-specific inspection failure, got %v", err)
+		}
 	}
 }

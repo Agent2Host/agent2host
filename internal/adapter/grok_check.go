@@ -10,8 +10,7 @@ import (
 	"strings"
 )
 
-// GrokTestedBuild is the exact build tested for command prompts and
-// the legacy Claude compatibility setting's diagnostic.
+// GrokTestedBuild is the exact build tested for per-command prompts.
 const GrokTestedBuild = "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]"
 
 // Grok can create docs, logs and sandbox files even during inspection. Keep

@@ -394,15 +394,31 @@ func TestCLICheckProjectsScopedSecrets(t *testing.T) {
 	}
 }
 
-// Grok refuses a read-only project under a writable temporary directory.
-// The repository itself can be there too. Use an existing Go package for
-// these check-only tests, which never run a host in that directory.
+// Grok refuses read-only projects inside its writable temp paths. HOME is
+// already under t.TempDir(), so its cache can be there too. Use the same
+// fallback as Grok inspection and isolate the project from enclosing repos.
 func readOnlyCheckProject(t *testing.T, host string) string {
 	t.Helper()
-	if host == "grok" {
-		return filepath.Join(runtime.GOROOT(), "src", "fmt")
+	if host != "grok" {
+		return t.TempDir()
 	}
-	return t.TempDir()
+	// TMPDIR itself may point at the fallback, e.g. /dev/shm on Linux.
+	t.Setenv("TMPDIR", t.TempDir())
+	base := "/dev/shm"
+	if runtime.GOOS == "darwin" {
+		base = "/Users/Shared"
+	}
+	project, err := os.MkdirTemp(base, "a2h-cli-project-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(project); err != nil {
+			t.Error(err)
+		}
+	})
+	initGrokTestRepo(t, project)
+	return project
 }
 
 func TestCLIGrokReadOnlyRefusesTemporaryProject(t *testing.T) {

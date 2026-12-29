@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,33 +26,39 @@ func grokSkillName(raw string) string {
 	return strings.ToLower(name)
 }
 
-func grokDeclaredSkillName(raw []byte) string {
+// A pair of Markdown rules can surround ordinary text. Only treat an
+// unparseable header as YAML when it has a mapping key.
+var grokFrontmatterKey = regexp.MustCompile(`^\s*(?:[\w.-]*|["'!?*&].*)\s*:`)
+
+// An empty name means to use the file or directory name. A false result
+// means that Grok may use a different name that we cannot predict.
+func grokDeclaredSkillName(raw []byte) (name string, ok bool) {
 	// On this host leading whitespace is permitted. A UTF-8 BOM instead
 	// makes the host fall back to the directory or command filename.
 	raw = bytes.TrimSpace(raw)
 	if !bytes.HasPrefix(raw, []byte("---")) {
-		return ""
+		return "", true
 	}
 	fields, _ := skilldoc.Split(raw)
-	if fields != nil {
-		n := fields["name"]
-		if n.Kind == yaml.AliasNode && n.Alias != nil {
-			n = *n.Alias
+	if fields == nil {
+		// Grok recovers names from malformed YAML, including escaped
+		// scalars. Even parsing just the name as YAML is unsafe here:
+		// 'name: Code # review' can become code-review instead of code.
+		for _, line := range frontmatter(string(raw)) {
+			if grokFrontmatterKey.MatchString(line) {
+				return "", false
+			}
 		}
-		if n.Kind == yaml.ScalarNode && n.ShortTag() != "!!null" {
-			return grokSkillName(n.Value)
-		}
-		return ""
+		return "", true
 	}
-	// Grok still accepts a plain name when other metadata is malformed.
-	// If the key is repeated, the last occurrence wins.
-	lines := frontmatter(string(raw))
-	for i := len(lines) - 1; i >= 0; i-- {
-		if key, value, ok := strings.Cut(lines[i], ":"); ok && strings.TrimSpace(key) == "name" {
-			return grokSkillName(yamlPlain(value))
-		}
+	n := fields["name"]
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = *n.Alias
 	}
-	return ""
+	if n.Kind == yaml.ScalarNode && n.ShortTag() != "!!null" {
+		return grokSkillName(n.Value), true
+	}
+	return "", true
 }
 
 // Grok discovers nested SKILL.md files and direct commands/*.md files.
@@ -67,7 +74,10 @@ func checkGrokSkills(root string, ids []string) error {
 		}
 	}
 	check := func(file, fallback string) error {
-		name := grokDeclaredSkillName(hostFileHead(file))
+		name, ok := grokDeclaredSkillName(hostFileHead(file))
+		if !ok {
+			return fmt.Errorf("%w: fix the YAML frontmatter in %s to check for conflicts with Grok Skills %s", ErrSessionConflict, file, strings.Join(ids, ", "))
+		}
 		if name == "" {
 			name = grokSkillName(fallback)
 		}
