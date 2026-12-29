@@ -70,8 +70,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--json and --verbose cannot be used together")
 		return ExitUsage
 	}
-	if f.verbose && f.cmd != "run" {
-		fmt.Fprintln(stderr, "--verbose is only valid with run")
+	if f.verbose && f.cmd != "run" && f.cmd != "check" {
+		fmt.Fprintln(stderr, "--verbose is only valid with check or run")
 		return ExitUsage
 	}
 	if err := validateCommandFlags(f); err != nil {
@@ -118,10 +118,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return cmdInspect(home, f.rest[0], f.jsonOut, stdout, stderr)
 	case "check":
 		if len(f.rest) != 1 || f.host == "" {
-			fmt.Fprintln(stderr, "usage: a2h check <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read]")
+			fmt.Fprintln(stderr, "usage: a2h check <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose]")
 			return ExitUsage
 		}
-		return cmdCheck(home, f.rest[0], f.host, f.project, f.requireStrictRead, f.jsonOut, stdout, stderr)
+		return cmdCheck(home, f, stdout, stderr)
 	case "run":
 		if len(f.rest) < 1 || f.host == "" {
 			fmt.Fprintln(stderr, "usage: a2h run "+runOptions)
@@ -176,7 +176,7 @@ Commands:
   register <system-source-dir>
   list
   inspect <system-id>/<agent-id>
-  check   <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read]
+  check   <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose]
   run     `+runOptions+`
   remove  <system-id>
   clean   [--runtime] [--quarantine] [--host-state --host <id>] [--dry-run]
@@ -216,12 +216,13 @@ Lists registered systems. The id is from system.json, not the folder name.
   a2h inspect <system-id>/<agent-id>
 `,
 	"check": `Usage:
-  a2h check <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read]
+  a2h check <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose]
 
 ` + hostHelp + `
 
 Checks the installed host without opening a session.
 Does not create a missing fixed work root.
+Use --verbose for the host version, compatibility details and planned files.
 `,
 	"run": `Usage:
   a2h run ` + runOptions + `
@@ -230,6 +231,7 @@ Does not create a missing fixed work root.
 
 Starts the host in the work root declared by the Agent System.
 --project is only valid when work_root.mode is invocation.
+Use --verbose for compatibility and session details.
 
 Grok requires an interactive terminal and separate project trust for each run.
 --trust-grok-project grants that trust for this session only (--host grok).
@@ -414,7 +416,7 @@ func open(home string) (*space.Space, error) {
 	return space.Open(home)
 }
 
-func resolveAndPrintWorkRoot(run *space.ResolvedAgentRun, home, project string, stderr io.Writer) (runtime.WorkRootResolution, error) {
+func resolveAndPrintWorkRoot(run *space.ResolvedAgentRun, home string, f parsed, stderr io.Writer) (runtime.WorkRootResolution, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return runtime.WorkRootResolution{}, err
@@ -423,19 +425,24 @@ func resolveAndPrintWorkRoot(run *space.ResolvedAgentRun, home, project string, 
 	if err != nil {
 		return runtime.WorkRootResolution{}, err
 	}
-	res, err := runtime.ResolveRunWorkRoot(run, project, cwd, userHome)
+	res, err := runtime.ResolveRunWorkRoot(run, f.project, cwd, userHome)
 	if err != nil {
 		return runtime.WorkRootResolution{}, err
 	}
 	if err := runtime.CheckWorkRootOutsideHome(home, res.Path); err != nil {
 		return runtime.WorkRootResolution{}, err
 	}
-	if res.Mode == decode.WorkRootFixed && !res.Exists {
-		fmt.Fprintf(stderr, "This Agent System will use or create:\n%s\n", res.Path)
-	} else {
-		fmt.Fprintf(stderr, "Work root (%s): %s\n", res.Mode, res.Path)
+	switch {
+	case res.Mode == decode.WorkRootFixed && !res.Exists:
+		_, err = fmt.Fprintf(stderr, "Starting the Agent will create %q.\n", res.Path)
+	case f.verbose || f.jsonOut:
+		_, err = fmt.Fprintf(stderr, "Work root (%s): %s\n", res.Mode, res.Path)
+	case res.Mode == decode.WorkRootFixed:
+		_, err = fmt.Fprintf(stderr, "Fixed project  %q\n", res.Path)
+	default:
+		_, err = fmt.Fprintf(stderr, "Project  %q\n", res.Path)
 	}
-	return res, nil
+	return res, err
 }
 
 // withSession tells the preflight where the Host will start, whose home it uses
@@ -571,7 +578,8 @@ func cmdResolve(home, target string, stdout, stderr io.Writer) int {
 
 const executionContract = "agent2host/execution-contract/v1alpha1"
 
-func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut bool, stdout, stderr io.Writer) int {
+func cmdCheck(home string, f parsed, stdout, stderr io.Writer) int {
+	target, host := f.rest[0], f.host
 	sys, agent, err := space.ParseTarget(target)
 	if err != nil {
 		printErr(stderr, err)
@@ -587,8 +595,8 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 		printErr(stderr, err)
 		return exitSpaceOrRegistry(err)
 	}
-	policy := adapter.RunPolicy{RequireStrictRead: requireStrictRead}
-	workRoot, err := resolveAndPrintWorkRoot(run, home, project, stderr)
+	policy := adapter.RunPolicy{RequireStrictRead: f.requireStrictRead}
+	workRoot, err := resolveAndPrintWorkRoot(run, home, f, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitWorkRoot(err)
@@ -604,33 +612,42 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 		fmt.Fprintln(stderr, err)
 		return exitProject(err)
 	}
-	if jsonOut {
+	review := reviewStartup(run, out.Report, out.Notices)
+	if f.jsonOut {
 		if code := writeJSON(stdout, stderr, out.Report); code != ExitOK {
 			return code
 		}
 	} else {
-		fmt.Fprintf(stdout, "decision:   %s\n", out.Report.Decision)
-		fmt.Fprintf(stdout, "activation: %s\n", out.Report.Activation.Mode)
-		version := out.Report.Host.Version
-		if host == adapter.HostGrok {
-			version = strings.TrimPrefix(version, "grok ")
+		action := "Ready to run"
+		if out.Report.Decision == "refused" {
+			action = "Cannot run"
+		} else if out.Report.Decision == "allowed_with_warnings" && !review.routine {
+			action = "Review limits before running"
 		}
-		fmt.Fprintf(stdout, "host:       %s %s\n", out.Report.Host.ID, version)
-		fmt.Fprintf(stdout, "subject:    %s/%s\n", out.Report.Subject.SystemID, out.Report.Subject.AgentID)
-		printSharedCredentialNotice(stderr, out.Report)
-		if out.Plans != nil {
-			fmt.Fprintf(stdout, "plans:      %d files (not materialized)\n", len(out.Plans.Projection.Files))
+		fmt.Fprintf(stdout, "%s %s in %s.\n", action, target, hostDisplayName(host))
+		if f.verbose {
+			printCompatibilityDetails(stdout, out.Report, run.Output != nil)
+			if out.Plans != nil {
+				fmt.Fprintf(stdout, "Planned files  %d (no files written)\n", len(out.Plans.Projection.Files))
+			}
 		}
 	}
-	printReadProtection(stderr, requireStrictRead, host, out.Report, pctx)
-	if out.Probe.Found && !out.Probe.Capabilities.Satisfied() {
-		fmt.Fprintf(stderr, "this Host is missing required launch capabilities: %s\n", strings.Join(out.Probe.Capabilities.Missing, ", "))
+	detailed := f.jsonOut || f.verbose
+	if detailed {
+		printReadProtection(stderr, f.requireStrictRead, host, out.Report, pctx)
+	} else {
+		printRunReadNotice(stderr, f.requireStrictRead, host, out.Report, pctx)
 	}
-	printHostLimitNotices(stderr, host, run, out.Report)
-	printSessionNotices(stderr, out.Notices)
-	printUnverifiedVersionWarning(stderr, host, out.Report.Host.Version)
+	printUnverifiedVersionWarning(stderr, host, out.Report.Host.Version, f.verbose)
+	review.print(stderr)
 	if out.Report.Decision == "refused" {
-		printCheckRefusal(stderr, host, out)
+		strict := f.requireStrictRead && !adapter.StrictReadEnforced(host, pctx)
+		// Detailed output already includes the strict-read explanation.
+		if reason := startupRefusal(host, out.Probe, out.RefuseReason, strict && !detailed, detailed); reason != "" {
+			fmt.Fprintln(stderr, reason)
+		} else if !strict {
+			printReportRefusalReasons(stderr, out.Report, run)
+		}
 		return ExitRefused
 	}
 	return ExitOK
@@ -658,7 +675,7 @@ func cmdRun(home string, f parsed, stdout, stderr io.Writer) int {
 	}
 	// A proposed project may itself be under runs/. Refuse it before recovery
 	// can remove any files, even if the user accepts all warnings.
-	root, err := resolveAndPrintWorkRoot(run, home, f.project, stderr)
+	root, err := resolveAndPrintWorkRoot(run, home, f, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitWorkRoot(err)
@@ -688,7 +705,8 @@ func cmdRun(home string, f parsed, stdout, stderr io.Writer) int {
 		TTY:               stdinIsTTY(),
 		Stdin:             os.Stdin,
 		Stderr:            stderr,
-		ShowStartNotice:   !jsonOut,
+		JSON:              jsonOut,
+		Verbose:           verbose,
 	})
 	if err != nil {
 		if jsonOut && (report.Decision == "refused" || report.SchemaVersion != "") {
@@ -697,14 +715,14 @@ func cmdRun(home string, f parsed, stdout, stderr io.Writer) int {
 				if reason := refuseReasonFromError(err); reason != "" {
 					fmt.Fprintf(stderr, "Reason: %s\n", reason)
 				} else {
-					printReportRefusalReasons(stderr, report)
+					printReportRefusalReasons(stderr, report, run)
 				}
 			}
 		} else if jsonOut {
 			// There is no report to print, so the reason is all there is.
 			fmt.Fprintln(stderr, err)
 		} else {
-			renderRunAuthorizationFailure(stdout, stderr, report, err, verbose)
+			renderRunAuthorizationFailure(stdout, stderr, report, run, err, verbose)
 		}
 		return exitAuthorize(err)
 	}

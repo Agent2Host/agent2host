@@ -213,7 +213,7 @@ func TestCLIRunMissingHostCapabilitiesRefuses(t *testing.T) {
 	if code != cli.ExitRefused {
 		t.Fatalf("host without launch capabilities must refuse run, got %d stdout=%s stderr=%s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(errb.String(), "Not started. This Host cannot meet this Agent's requirements.") {
+	if !strings.Contains(errb.String(), "Not started. Claude Code lacks required startup options.") {
 		t.Fatalf("human refuse message missing: stdout=%q stderr=%q", out.String(), errb.String())
 	}
 	if strings.Contains(out.String(), "Starting") || strings.Contains(errb.String(), "Starting") {
@@ -415,7 +415,7 @@ func TestCLIRunExplainsClaudeStartQuestion(t *testing.T) {
 		var out, errb bytes.Buffer
 		code := cli.Main([]string{"a2h", "--home", home, "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "claude-code"}, &out, &errb)
 		reset()
-		if got := strings.Contains(errb.String(), "Claude Code may ask about a new directory"); code != cli.ExitOK || got != terminal {
+		if got := strings.Contains(errb.String(), "Claude Code may ask to add a temporary folder"); code != cli.ExitOK || got != terminal {
 			t.Errorf("terminal=%v: exit %d, notice=%v: %s", terminal, code, got, errb.String())
 		}
 	}

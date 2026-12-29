@@ -32,11 +32,13 @@ The result is one of:
 | Result | What Agent2Host does |
 | --- | --- |
 | Allowed | Lets the session start. |
-| Allowed with warnings | Lets it start only after an interactive confirmation, or `--accept-warnings` for a non-interactive call. |
+| Allowed with warnings | Shows the limits to review before starting. Non-interactive runs require `--accept-warnings`. |
 | Refused | Does not start the host. |
 
-## A warning is not an invisible fallback
+## When you need to confirm
 
-Warnings mean Agent2Host found a difference or could not verify a requested restriction. It does not silently claim that every host behaves the same. Read the text printed before accepting a run.
+For example, a host can load the Agent's instructions through session rules or ask for approval more often than the Agent requires. If these are the only differences, a regular terminal run skips the extra startup question. The host still handles tool approvals.
+
+If the Agent asks to block network access and the host cannot guarantee that, Agent2Host asks you to decide whether to continue. See the [CLI reference](../reference/cli.md#run) for confirmation rules in scripts and JSON mode.
 
 The specific limits and verified Host-version ranges for this alpha are listed in [Supported hosts and limitations](../reference/hosts-and-limits.md).

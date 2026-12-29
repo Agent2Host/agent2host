@@ -9,6 +9,7 @@ import (
 	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/compatibility"
 	"github.com/agent2host/agent2host/internal/runtime"
+	"github.com/agent2host/agent2host/internal/space"
 )
 
 func hostDisplayName(hostID string) string {
@@ -35,20 +36,17 @@ func printRunReadNotice(w io.Writer, requireStrict bool, hostID string, report c
 	fmt.Fprintln(w, "This session can read files outside your project folder.")
 }
 
-func renderRunAuthorizationFailure(stdout, stderr io.Writer, report compatibility.Report, err error, verbose bool) {
+func renderRunAuthorizationFailure(stdout, stderr io.Writer, report compatibility.Report, run *space.ResolvedAgentRun, err error, verbose bool) {
 	switch {
 	case errors.Is(err, ErrWarningsNotAccepted), errors.Is(err, errGrokTrustDeclined):
 		if stdinIsTTY() {
 			fmt.Fprintln(stdout, "Canceled. No session was started.")
-		} else {
-			fmt.Fprintln(stderr, "Not started. This run needs an explicit warning confirmation.")
 		}
 	case errors.Is(err, ErrExecuteRefused):
-		fmt.Fprintln(stderr, "Not started. This Host cannot meet this Agent's requirements.")
 		if reason := refuseReasonFromError(err); reason != "" {
-			fmt.Fprintf(stderr, "Reason: %s\n", reason)
+			fmt.Fprintf(stderr, "Not started. %s\n", startupProblem(report.Host.ID, reason, verbose))
 		} else {
-			printReportRefusalReasons(stderr, report)
+			printReportRefusalReasons(stderr, report, run)
 		}
 	default:
 		fmt.Fprintf(stderr, "Not started. Agent2Host could not prepare this session.\nReason: %v\n", err)
@@ -69,9 +67,10 @@ func renderRunOutcome(stdout, stderr io.Writer, report compatibility.Report, out
 		}
 	case out.Class == runtime.ClassHostProcess:
 		if out.Interrupted || out.ExitCode == 0 {
-			fmt.Fprintln(stdout, "Session ended.")
 			if report.Host.ID == adapter.HostGrok {
-				fmt.Fprintln(stdout, "Grok cannot resume this temporary session. Use a2h run to start a new one.")
+				fmt.Fprintln(stdout, "Session ended. Grok cannot resume this temporary session.")
+			} else {
+				fmt.Fprintln(stdout, "Session ended.")
 			}
 		} else {
 			fmt.Fprintln(stderr, "Session ended unexpectedly. Run again with --verbose if you need details.")
@@ -136,11 +135,10 @@ func renderRunDetails(w io.Writer, report compatibility.Report, out runtime.Outc
 	}
 }
 
-// Tell the user before approval when a tool credential is visible to the
-// host process. This notice never prints variable names or secret values.
-func printSharedCredentialNotice(w io.Writer, report compatibility.Report) {
-	if w == nil || report.Decision == "refused" {
-		return
+// A session warning must never expose credential names or values.
+func sharesCredentials(report compatibility.Report) bool {
+	if report.Decision == "refused" {
+		return false
 	}
 	keep := adapter.IncludedMCPServers(report)
 	for _, item := range report.Security.SecretIsolation.Items {
@@ -154,23 +152,12 @@ func printSharedCredentialNotice(w io.Writer, report compatibility.Report) {
 		} else if !strings.HasPrefix(item.Consumer, "/hooks/") {
 			continue
 		}
-		fmt.Fprintln(w, "Tool credentials are shared with the host process. Other tools in this session may be able to read them.")
-		return
+		return true
 	}
+	return false
 }
 
-func printCheckRefusal(w io.Writer, host string, out adapter.Outcome) {
-	if w == nil {
-		return
-	}
-	if out.RefuseReason != "" {
-		fmt.Fprintf(w, "refused: %s cannot start this Agent: %s\n", hostDisplayName(host), out.RefuseReason)
-		return
-	}
-	printReportRefusalReasons(w, out.Report)
-}
-
-func printReportRefusalReasons(w io.Writer, report compatibility.Report) {
+func printReportRefusalReasons(w io.Writer, report compatibility.Report, run *space.ResolvedAgentRun) {
 	if w == nil {
 		return
 	}
@@ -183,9 +170,23 @@ func printReportRefusalReasons(w io.Writer, report compatibility.Report) {
 		if result != "unsatisfied" && result != "unknown" {
 			return
 		}
-		msg := label + " is " + result
-		if code != "" {
-			msg += " (" + code + ")"
+		msg := host + " cannot provide the required " + label + "."
+		if result == "unknown" {
+			msg = host + " cannot verify the required " + label + "."
+		}
+		switch code {
+		case "approval_weaker":
+			msg = host + " may run commands without the required approval."
+			if report.Host.ID == adapter.HostGrok && adapter.ShellExecuteDeclared(run) == "always" {
+				msg = "This Grok build cannot guarantee confirmation for every shell command."
+			}
+		case "permission_overgrant":
+			msg = host + " may allow access beyond the Agent's permissions."
+			if report.Host.ID == adapter.HostGrok && !adapter.FSReadAllowed(run) {
+				msg = "Grok can load project instructions. This Agent forbids reading project files."
+			}
+		case "activation_not_primary":
+			msg = host + " cannot start this Agent in the main session."
 		}
 		reasons = append(reasons, msg)
 	}
@@ -217,16 +218,66 @@ func printReportRefusalReasons(w io.Writer, report compatibility.Report) {
 		add(true, it.RequirementResult, "MCP isolation "+it.ServerID, it.ReasonCode)
 	}
 	for _, it := range report.Security.SecretIsolation.Items {
-		add(it.Required, it.RequirementResult, "secret "+it.Target, it.ReasonCode)
+		add(it.Required, it.RequirementResult, "credential isolation", it.ReasonCode)
 	}
 	if len(reasons) == 0 {
-		fmt.Fprintf(w, "refused: %s cannot meet this Agent's requirements.\n", host)
+		fmt.Fprintf(w, "%s cannot start this Agent with the requested settings.\n", host)
 		return
 	}
-	fmt.Fprintf(w, "refused: %s cannot meet this Agent's requirements:\n", host)
+	seen := make(map[string]bool)
 	for _, reason := range reasons {
-		fmt.Fprintf(w, "- %s\n", reason)
+		if !seen[reason] {
+			fmt.Fprintln(w, reason)
+			seen[reason] = true
+		}
 	}
+}
+
+// The same host-level refusal is shown by check and run. Prefer concrete
+// reasons from the probe or preflight to a list of derived failures.
+func startupRefusal(host string, probe adapter.ProbeResult, reason string, strict, detailed bool) string {
+	if reason != "" {
+		return startupProblem(host, reason, detailed)
+	}
+	if !probe.Found {
+		return fmt.Sprintf("Cannot find %s. Install it and check your PATH.", hostDisplayName(host))
+	}
+	if !probe.Capabilities.Satisfied() {
+		msg := fmt.Sprintf("%s lacks required startup options. Check the installed version.", hostDisplayName(host))
+		if detailed {
+			msg += " Missing " + strings.Join(probe.Capabilities.Missing, ", ")
+		}
+		return msg
+	}
+	if strict {
+		return fmt.Sprintf("%s cannot restrict all reads to this project.", hostDisplayName(host))
+	}
+	return ""
+}
+
+// These diagnostics have already been sanitized by the adapter. Only
+// shorten known wrappers for people. Preserve paths that identify conflicts.
+func startupProblem(host, reason string, detailed bool) string {
+	if detailed {
+		return reason
+	}
+	msg, load := strings.CutPrefix(reason, adapter.ErrLoadCheck.Error()+": ")
+	if load {
+		const kiroCheck = "Kiro could not check the agent file: "
+		if host == adapter.HostKiro && strings.HasPrefix(msg, kiroCheck) {
+			switch {
+			case strings.Contains(msg, "You are not logged in"):
+				return "Kiro needs you to sign in. Run kiro-cli login, then try again."
+			case strings.Contains(msg, "did not finish within"):
+				return "Kiro timed out while checking the Agent. Try again or use --verbose for details."
+			}
+		}
+		if host == adapter.HostGrok && strings.HasPrefix(msg, "Grok could not inspect the session configuration with its sandbox: exit status ") {
+			return "Grok could not check the session in its sandbox. Use --verbose for details."
+		}
+		return msg
+	}
+	return strings.TrimPrefix(reason, adapter.ErrSessionConflict.Error()+": ")
 }
 
 func refuseReasonFromError(err error) string {

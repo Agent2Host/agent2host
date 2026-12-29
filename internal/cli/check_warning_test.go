@@ -59,3 +59,36 @@ func TestCLICheckDoesNotNeedSecondProbeForWarning(t *testing.T) {
 		t.Fatalf("check probed host %d times, want 1", probes)
 	}
 }
+
+func TestCheckConciseAndVerbose(t *testing.T) {
+	home, restore := registerOfficialCLI(t, "dev-studio")
+	defer restore()
+	reset := cli.SetCheckHostsForTest(startupFixture(t, "codex", "codex-cli 0.180.0").Registry)
+	defer reset()
+	project := t.TempDir()
+	for _, verbose := range []bool{false, true} {
+		var out, errb bytes.Buffer
+		args := []string{"a2h", "--home", home, "check", "dev-studio/release-notes", "--host", "codex", "--project", project}
+		if verbose {
+			args = append(args, "--verbose")
+		}
+		if code := cli.Main(args, &out, &errb); code != 0 {
+			t.Fatalf("code %d %s %s", code, out.String(), errb.String())
+		}
+		text := out.String() + errb.String()
+		for _, want := range []string{"Ready to run dev-studio/release-notes in Codex", project} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("missing %q: %s", want, text)
+			}
+		}
+		for _, detail := range []string{"allowed_with_warnings", "primary_mapped", "mapped_activation", "Planned files", "0.180.0"} {
+			if strings.Contains(text, detail) != verbose {
+				t.Fatalf("verbose=%v %q: %s", verbose, detail, text)
+			}
+		}
+		if strings.Contains(text, "[y/N]") || strings.Contains(text, "insufficient_evidence") {
+			t.Fatalf("unexpected warning %s", text)
+		}
+	}
+	assertNoRunDirs(t, home)
+}

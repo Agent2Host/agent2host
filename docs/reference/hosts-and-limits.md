@@ -14,7 +14,7 @@ This page defines the public alpha boundary: which native hosts are supported, h
 
 Agent2Host does not install, authenticate, or update these hosts. Install and sign in to at least one before running `a2h check` or `a2h run`.
 
-`check` and `run` inspect the installed Host itself: required launch flags, every registered writing that Host still accepts, and whether the generated config can be loaded. Agent2Host then selects one writing automatically. The user chooses the Agent and the Host; the user does not choose a config format. A version outside the historically verified family is a warning, not an automatic refusal. If no registered writing can express the Agent declaration, Agent2Host refuses to start.
+`check` and `run` inspect the installed Host itself: required launch flags, every registered writing that Host still accepts, and whether the generated config can be loaded. Agent2Host then selects one writing automatically. The user chooses the Agent and the Host; the user does not choose a config format. A version outside the historically verified family normally triggers a warning. For the exact Grok build tested in this alpha (`2.0.25`, build `d45bc0d81417`, public `1.0.116`, unified), the version note appears only with `--verbose`. Other Grok builds still trigger a version warning. If no registered writing can express the Agent declaration, Agent2Host refuses to start.
 
 Registered writings in this source tree:
 
@@ -33,10 +33,10 @@ Before launch, Agent2Host checks each generated `SKILL.md` locally. Its [YAML he
 | Result | Meaning | What `run` does |
 | --- | --- | --- |
 | Allowed | The selected host can start the Agent without a compatibility warning. | Starts. |
-| Allowed with warnings | It can start, but Agent2Host found a difference or cannot verify one or more restrictions. | Interactive runs require confirmation; scripts need `--accept-warnings`. |
+| Allowed with warnings | The host behaves differently or Agent2Host cannot verify a restriction. | Asks you to review risks. Non-interactive runs require `--accept-warnings`. |
 | Refused | A required condition is unavailable, or the host is known to allow an action the Agent did not authorize without an effective prompt. | Does not start. |
 
-An unverified restriction is not treated as a security guarantee. Agent2Host tells you that it cannot prove the restriction and lets you decide whether to continue.
+In a regular terminal, `run` skips the warning question if the only differences are how the host loads the role or more frequent command approvals. Restrictions the host cannot guarantee still require a decision. Add `--verbose` to `check` or `run` to see technical details. The [CLI reference](cli.md#run) covers scripts and JSON mode.
 
 ## Grok Build CLI
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/compatibility"
@@ -25,7 +26,8 @@ type AuthorizeOpts struct {
 	TTY               bool
 	Stdin             io.Reader
 	Stderr            io.Writer
-	ShowStartNotice   bool
+	JSON              bool
+	Verbose           bool
 }
 
 // AuthorizeExecute evaluates, applies warning policy, then Projects and mints.
@@ -39,8 +41,11 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 	if err != nil {
 		return nil, compatibility.Report{}, err
 	}
-	if ev.Report.Decision == "refused" && ev.RefuseReason != "" {
-		return nil, ev.Report, fmt.Errorf("%w: %s", ErrExecuteRefused, ev.RefuseReason)
+	if ev.Report.Decision == "refused" {
+		strict := opts.RequireStrictRead && !adapter.StrictReadEnforced(opts.Host, opts.Pctx)
+		if reason := startupRefusal(opts.Host, ev.Probe, ev.RefuseReason, strict, opts.Verbose || opts.JSON); reason != "" {
+			return nil, ev.Report, fmt.Errorf("%w: %s", ErrExecuteRefused, reason)
+		}
 	}
 	if opts.Host == adapter.HostGrok && ev.Report.Decision != "refused" {
 		if !opts.TTY {
@@ -52,18 +57,37 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 			opts.Stdin = bufio.NewReader(opts.Stdin)
 		}
 	}
-	if opts.ShowStartNotice && ev.Report.Decision != "refused" {
-		printRunReadNotice(opts.Stderr, opts.RequireStrictRead, opts.Host, ev.Report, opts.Pctx)
-		printSharedCredentialNotice(opts.Stderr, ev.Report)
-		printUnverifiedVersionWarning(opts.Stderr, opts.Host, ev.Report.Host.Version)
+	review := reviewStartup(opts.Run, ev.Report, ev.Notices)
+	var messages strings.Builder
+	if opts.Verbose {
+		printCompatibilityDetails(&messages, ev.Report, opts.Run.Output != nil)
+	} else if review.routine && (opts.JSON || !opts.TTY) && !opts.AcceptWarnings {
+		printRoutineDetails(&messages, ev.Report)
 	}
-	// Shown with --json too: these are limits the user accepts by starting.
-	printHostLimitNotices(opts.Stderr, opts.Host, opts.Run, ev.Report)
-	printStartQuestionNotice(opts.Stderr, opts.Host, opts.TTY, ev.Report)
-	printSessionNotices(opts.Stderr, ev.Notices)
-	acc, err := ConfirmWarnings(ev.Report, opts.AcceptWarnings, opts.TTY, opts.Stdin, opts.Stderr)
-	if err != nil {
-		return nil, ev.Report, err
+	if ev.Report.Decision != "refused" {
+		if !opts.JSON {
+			printRunReadNotice(&messages, opts.RequireStrictRead, opts.Host, ev.Report, opts.Pctx)
+		}
+		printUnverifiedVersionWarning(&messages, opts.Host, ev.Report.Host.Version, opts.Verbose)
+		printStartQuestionNotice(&messages, opts.Host, opts.TTY, ev.Report)
+	}
+	review.print(&messages)
+	if opts.Stderr != nil {
+		if _, err := io.WriteString(opts.Stderr, messages.String()); err != nil {
+			return nil, ev.Report, err
+		}
+	}
+	// In the human terminal, the user's run command is enough for routine
+	// differences. Bind the original decision and full warning set, just as
+	// for a prompt. Scripts, JSON and Grok project trust have separate rules.
+	var acc WarningAcceptance
+	if !opts.JSON && opts.TTY && opts.Stderr != nil && review.routine {
+		acc = acceptanceOf(ev.Report)
+	} else {
+		acc, err = ConfirmWarnings(ev.Report, opts.AcceptWarnings, opts.TTY, opts.Stdin, opts.Stderr)
+		if err != nil {
+			return nil, ev.Report, err
+		}
 	}
 	plans, err := ev.Project(opts.Run, opts.Pctx)
 	if err != nil {
@@ -98,10 +122,16 @@ func confirmGrokTrust(opts AuthorizeOpts, plans *adapter.Plans) error {
 	if opts.Stderr == nil || root == "" {
 		return fmt.Errorf("%w: cannot show the Grok project trust scope", ErrExecuteRefused)
 	}
-	if _, err := fmt.Fprintf(opts.Stderr, "Grok will open %q.\n"+
-		"Trust applies to %q for this session only.\n"+
-		"It can cover the whole Git repository, including a linked worktree's main checkout, and activate project instructions and Skills.\n"+
-		"Git commands can run configured Git hooks in the session sandbox.\n", project, root); err != nil {
+	// The CLI already displayed the working folder. Show both paths when
+	// the scope extends beyond it, including linked worktrees.
+	var scope strings.Builder
+	if root != project {
+		fmt.Fprintf(&scope, "Grok will open %q. Trust covers %q, including the main checkout.\n", project, root)
+	} else {
+		fmt.Fprintf(&scope, "Grok trust covers %q for this session.\n", root)
+	}
+	scope.WriteString("Trust enables project instructions and Skills. Git may run configured Git hooks in the sandbox.\n")
+	if _, err := io.WriteString(opts.Stderr, scope.String()); err != nil {
 		return err
 	}
 	if !opts.TrustGrokProject {

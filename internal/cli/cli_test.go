@@ -95,10 +95,10 @@ func TestCLIRegisterListInspect(t *testing.T) {
 	}
 }
 
-func TestCLIVerboseOnlyOnRun(t *testing.T) {
+func TestCLIVerboseRejectsUnrelatedCommands(t *testing.T) {
 	var out, errb bytes.Buffer
-	code := cli.Main([]string{"a2h", "--home", t.TempDir(), "--verbose", "check", "s/a", "--host", "claude-code"}, &out, &errb)
-	if code != cli.ExitUsage || out.Len() != 0 || !strings.Contains(errb.String(), "--verbose is only valid with run") {
+	code := cli.Main([]string{"a2h", "--home", t.TempDir(), "--verbose", "list"}, &out, &errb)
+	if code != cli.ExitUsage || out.Len() != 0 || !strings.Contains(errb.String(), "--verbose is only valid with check or run") {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
 	}
 }
@@ -815,7 +815,7 @@ func TestCLICheckPrintsInvocationWorkRoot(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("check %d: %s", code, errb.String())
 	}
-	if !strings.Contains(errb.String(), "Work root (invocation):") {
+	if !strings.Contains(errb.String(), "Project  ") {
 		t.Fatalf("stderr %q", errb.String())
 	}
 	if !strings.Contains(errb.String(), project) && !strings.Contains(errb.String(), filepath.Base(project)) {

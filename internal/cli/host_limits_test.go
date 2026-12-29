@@ -11,6 +11,10 @@ import (
 	"github.com/agent2host/agent2host/internal/space"
 )
 
+func printHostLimitNotices(b *strings.Builder, host string, run *space.ResolvedAgentRun, r compatibility.Report) {
+	startupReview{limits: hostLimitNotices(host, run, r)}.print(b)
+}
+
 func TestHostLimitNotices(t *testing.T) {
 	str := func(s string) *string { return &s }
 	run := func(shell, network string, write ...string) *space.ResolvedAgentRun {
@@ -27,7 +31,7 @@ func TestHostLimitNotices(t *testing.T) {
 		r.Permissions.Filesystem.Read = &[]string{}
 		return r
 	}
-	const files, open, blocked, both, neither, elsewhere = "still change files", "still connect", "still block", "still read and change them", "can do neither", "also change files elsewhere"
+	const files, open, blocked, both, neither, elsewhere = "still change files", "still connect", "still block", "still read and change files", "can neither read nor write", "also change files elsewhere"
 	for _, tc := range []struct {
 		host    string
 		sandbox string
@@ -82,7 +86,7 @@ func TestHostSpecificNotices(t *testing.T) {
 	report.Capabilities.Hooks.Items = []compatibility.HookItem{{Ref: "/hooks/session_start/0", Disposition: "include"}}
 	var b strings.Builder
 	printHostLimitNotices(&b, adapter.HostCodex, run, report)
-	for _, want := range []string{"run /hooks and trust them", "before you send your first message; otherwise the session_start hook does not run"} {
+	for _, want := range []string{"trust the Agent hooks in /hooks", "before your first message", "startup hooks will be skipped"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("missing %q in %q", want, b.String())
 		}
@@ -125,11 +129,16 @@ func TestGrokRefusalExplainsUnsatisfiedRequirements(t *testing.T) {
 		Permissions: &decode.Permissions{Filesystem: &decode.FilesystemPermissions{Read: &[]string{}}},
 		Approvals:   &decode.Approvals{ShellExecute: &always},
 	}
-	report := compatibility.Report{Decision: "refused"}
+	report := compatibility.Report{Decision: "refused", Host: compatibility.HostRef{ID: adapter.HostGrok}}
+	report.Security.Permissions.RequirementResult = "unsatisfied"
+	report.Security.Approvals.RequirementResult = "unsatisfied"
 	report.Security.Permissions.ReasonCode = "permission_overgrant"
 	report.Security.Approvals.ReasonCode = "approval_weaker"
 	var b strings.Builder
-	printHostLimitNotices(&b, adapter.HostGrok, run, report)
+	printReportRefusalReasons(&b, report, run)
+	if strings.Count(b.String(), "\n") != 2 {
+		t.Errorf("expected one line per reason: %q", b.String())
+	}
 	if !strings.Contains(b.String(), "forbids reading project files") || !strings.Contains(b.String(), "every shell command") {
 		t.Errorf("missing Grok refusal reason: %q", b.String())
 	}

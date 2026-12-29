@@ -20,7 +20,7 @@ var (
 	ErrAcceptanceMismatch = errors.New("warning acceptance does not match this report")
 )
 
-// WarningAcceptance is the user's confirmation of this Report's warnings.
+// WarningAcceptance binds the CLI warning policy to a single report.
 // It is not ExecutionAuthorization.
 type WarningAcceptance struct {
 	Binding    compatibility.Binding
@@ -37,7 +37,7 @@ func (a WarningAcceptance) Matches(r compatibility.Report) bool {
 }
 
 // ConfirmWarnings records acceptance for an Execute-bound path.
-// check must not call this: pure Project is not warning acceptance.
+// The caller shows the session-specific limits first. check never calls this.
 func ConfirmWarnings(r compatibility.Report, acceptFlag, tty bool, stdin io.Reader, stderr io.Writer) (WarningAcceptance, error) {
 	switch r.Decision {
 	case "refused":
@@ -50,11 +50,17 @@ func ConfirmWarnings(r compatibility.Report, acceptFlag, tty bool, stdin io.Read
 		}
 		if !tty {
 			if stderr != nil {
-				fmt.Fprintln(stderr, "allowed_with_warnings: pass --accept-warnings (non-TTY)")
+				fmt.Fprintln(stderr, "Not started. To accept these limits in a script, pass --accept-warnings.")
 			}
 			return WarningAcceptance{}, ErrWarningsNotAccepted
 		}
-		if err := promptWarnings(r, stdin, stderr); err != nil {
+		if stderr == nil {
+			return WarningAcceptance{}, ErrWarningsNotAccepted
+		}
+		if _, err := fmt.Fprint(stderr, "Continue with these limits? [y/N] "); err != nil {
+			return WarningAcceptance{}, err
+		}
+		if err := readConfirmation(stdin, ErrWarningsNotAccepted); err != nil {
 			return WarningAcceptance{}, err
 		}
 		return acceptanceOf(r), nil
@@ -71,17 +77,6 @@ func acceptanceOf(r compatibility.Report) WarningAcceptance {
 	}
 }
 
-func promptWarnings(r compatibility.Report, stdin io.Reader, stderr io.Writer) error {
-	if stderr != nil {
-		fmt.Fprintln(stderr, "This Agent can start, with the following limitations:")
-		for _, message := range warningMessages(r) {
-			fmt.Fprintf(stderr, "  - %s\n", message)
-		}
-		fmt.Fprint(stderr, "Start this session? [y/N] ")
-	}
-	return readConfirmation(stdin, ErrWarningsNotAccepted)
-}
-
 func readConfirmation(stdin io.Reader, declined error) error {
 	if stdin == nil {
 		return declined
@@ -95,44 +90,5 @@ func readConfirmation(stdin io.Reader, declined error) error {
 		return nil
 	default:
 		return declined
-	}
-}
-
-func warningMessages(r compatibility.Report) []string {
-	set := compatibility.WarningSet(r)
-	lines := strings.Split(set, "\n")
-	if len(lines) <= 1 {
-		return []string{"Some requested Agent behavior may differ on this Host."}
-	}
-	seen := make(map[string]struct{}, len(lines)-1)
-	var messages []string
-	for _, code := range lines[1:] {
-		message := warningMessage(code)
-		if _, ok := seen[message]; ok {
-			continue
-		}
-		seen[message] = struct{}{}
-		messages = append(messages, message)
-	}
-	if len(messages) == 0 {
-		return []string{"Some requested Agent behavior may differ on this Host."}
-	}
-	return messages
-}
-
-func warningMessage(code string) string {
-	switch code {
-	case "mapped_activation":
-		return "This Host will use its standard interface instead of a native named-Agent view."
-	case "visible_loss":
-		return "Some optional Agent setup cannot be reproduced exactly on this Host."
-	case "confidence_inferred":
-		return "Some behavior was inferred for this Host version and has not been directly verified."
-	case "permission_overgrant":
-		return "This Host may allow more access than the Agent requested."
-	case "insufficient_evidence":
-		return "Some requested restrictions are unverified. Agent2Host does not guarantee they are in force."
-	default:
-		return "Some requested Agent behavior may differ on this Host."
 	}
 }

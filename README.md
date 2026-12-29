@@ -84,7 +84,7 @@ cd agent2host
 a2h register ./test/systems/dev-studio
 a2h list
 a2h inspect dev-studio/release-notes
-a2h check dev-studio/release-notes --host claude-code
+a2h check dev-studio/release-notes --host claude-code --project /absolute/path/to/a/project
 a2h run dev-studio/release-notes --host claude-code --project /absolute/path/to/a/project
 ```
 
@@ -99,7 +99,7 @@ a2h check dev-studio/release-notes --host grok --project /absolute/path/to/proje
 a2h run dev-studio/release-notes --host grok --project /absolute/path/to/project
 ```
 
-Agent2Host asks separately whether to trust the project for this session. Review both paths before agreeing. Trust can cover the whole Git repository, including the main checkout of a linked worktree. `--accept-warnings` leaves this decision to you.
+Agent2Host asks separately whether to trust the project for this session. Review the trust scope before agreeing. Trust can cover the whole Git repository, including the main checkout of a linked worktree. `--accept-warnings` leaves this decision to you.
 
 Read [Grok's session limits](docs/reference/hosts-and-limits.md#grok-build-cli) before using sensitive files. On macOS, Grok's network controls rely on proxy settings that some programs ignore.
 
@@ -172,9 +172,9 @@ Older systems still on `v1alpha1` with no `work_root` are treated as `invocation
 
 ## What `check` and `run` tell you
 
-- **Allowed** — start.
-- **Allowed with warnings** — it can start, but some restrictions are unverified. A terminal asks `y/N`. Scripts use `--accept-warnings`.
-- **Refused** — this host is missing a required safeguard, or it would silently do something the agent did not allow.
+`check` shows the project folder, whether the Agent can start, and any limits to review. Add `--verbose` to `check` or `run` for technical details.
+
+In a terminal, `run` asks you to confirm risks such as a network restriction the host cannot guarantee. If the host simply loads the role differently or asks you to approve commands more often, Agent2Host skips the extra question. A missing required safeguard blocks startup. See the [CLI reference](docs/reference/cli.md#run) for scripts and JSON output.
 
 Agent2Host does not guarantee that every supported host can strictly limit what the agent may read. An ordinary `run` may allow reads outside the work root. If you need that guarantee, pass `--require-strict-read`. If Agent2Host cannot prove the limit holds, it refuses to start.
 

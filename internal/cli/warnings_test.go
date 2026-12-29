@@ -61,7 +61,7 @@ func TestConfirmWarningsTable(t *testing.T) {
 	t.Run("warnings TTY yes", func(t *testing.T) {
 		var errb bytes.Buffer
 		acc, err := cli.ConfirmWarnings(r, false, true, strings.NewReader("yes\n"), &errb)
-		if err != nil || !acc.Matches(r) || !strings.Contains(errb.String(), "standard interface") || !strings.Contains(errb.String(), "Start this session?") {
+		if err != nil || !acc.Matches(r) || errb.String() != "Continue with these limits? [y/N] " {
 			t.Fatalf("acc=%+v err=%v stderr=%q", acc, err, errb.String())
 		}
 	})
