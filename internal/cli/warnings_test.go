@@ -164,7 +164,7 @@ func TestGrokProjectTrustNeedsSeparateConfirmation(t *testing.T) {
 				Agent2HostVersion: "0.0.0-dev", AcceptWarnings: tt.acceptWarnings,
 				TTY: true, Stdin: strings.NewReader(tt.input), Stderr: &prompts,
 			})
-			for _, want := range []string{fmt.Sprintf("%q", project), fmt.Sprintf("%q", root), "main checkout", "Trust this project in Grok for this session? [y/N]"} {
+			for _, want := range []string{fmt.Sprintf("%q", project), fmt.Sprintf("%q", root), "main checkout", "configured Git hooks", "Trust this project in Grok for this session? [y/N]"} {
 				if !strings.Contains(prompts.String(), want) {
 					t.Fatalf("missing %q: %s, err=%v", want, prompts.String(), err)
 				}

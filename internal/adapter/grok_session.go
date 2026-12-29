@@ -115,7 +115,10 @@ func checkGrokProject(in PreflightInput) error {
 				}
 			}
 		}
-		for _, vendor := range []string{".grok", ".agents", ".claude", ".cursor"} {
+		// Grok may list disabled Claude and Cursor Skills in inspect, but
+		// the daemon excludes them before choosing the session's Skills.
+		// The native load check verifies both import switches separately.
+		for _, vendor := range []string{".grok", ".agents"} {
 			if err := checkGrokSkills(filepath.Join(dir, vendor), in.SkillIDs); err != nil {
 				return err
 			}

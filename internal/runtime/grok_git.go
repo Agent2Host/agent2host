@@ -14,8 +14,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Keep Git's identity, ignored paths and LFS staging behavior without
-// linking a writable .gitconfig, credentials, hooks or executable aliases.
+// Preserve Git's staging and commit checks without including the user's
+// entire .gitconfig, which can expose credentials and executable aliases.
 // Repository and worktree overrides still apply normally inside the session.
 func prepareGrokGitConfig(p Prepared, xdg string, readOnly bool) error {
 	if !filepath.IsAbs(xdg) {
@@ -25,15 +25,21 @@ func prepareGrokGitConfig(p Prepared, xdg string, readOnly bool) error {
 	if values == nil {
 		// Requiring an explicit identity alone cannot protect "git add".
 		if !readOnly {
-			return errors.New("runtime: cannot read global Git settings for a writable Grok session. Check the system Git and global Git configuration to preserve ignore rules and LFS filters")
+			return errors.New("runtime: cannot verify Git settings for a writable Grok session. Check the system Git, global Git configuration and the repository's .git/config to preserve ignore rules and LFS filters")
 		}
 		values = map[string]string{"user.useconfigonly": "true"}
 	}
-	// Git normally finds these even without a gitconfig. Point Git at its
-	// original files, never copy arbitrary user-specified files into HOME.
-	for key, name := range map[string]string{"core.excludesfile": "ignore", "core.attributesfile": "attributes"} {
+	// Only ignore and attributes have XDG defaults. Leave relative hook
+	// paths for Git to resolve at command time in the trusted repository.
+	// Git runs the hooks in the session sandbox, never during this lookup.
+	for key, name := range map[string]string{
+		"core.excludesfile": "ignore", "core.attributesfile": "attributes", "core.hookspath": "",
+	} {
 		path, configured := values[key]
 		if !configured {
+			if name == "" {
+				continue
+			}
 			path = filepath.Join(xdg, "git", name)
 			if _, err := os.Stat(path); os.IsNotExist(err) {
 				continue
@@ -73,7 +79,7 @@ func grokGitSettings(p Prepared, xdg string) map[string]string {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	const keys = `^((user|author|committer)\.(name|email)|user\.useconfigonly|core\.(excludesfile|attributesfile)|filter\.lfs\.(clean|smudge|process|required))$`
+	const keys = `^((user|author|committer)\.(name|email)|user\.useconfigonly|core\.(excludesfile|attributesfile|hookspath|autocrlf|safecrlf|eol)|filter\.lfs\.(clean|smudge|process|required))$`
 	git := "/usr/bin/git"
 	if _, err := os.Stat(git); os.IsNotExist(err) {
 		git = "/run/current-system/sw/bin/git" // NixOS
@@ -115,8 +121,13 @@ func parseGrokGitSettings(raw string) map[string]string {
 			continue
 		}
 		key, value, hasValue := strings.Cut(entry, "\n")
-		if !hasValue && (key == "user.useconfigonly" || key == "filter.lfs.required") {
-			value = "true"
+		if !hasValue {
+			switch key {
+			case "user.useconfigonly", "filter.lfs.required", "core.autocrlf", "core.safecrlf":
+				value = "true"
+			default:
+				return nil
+			}
 		}
 		if strings.ContainsAny(value, "\r\n") {
 			return nil
@@ -141,7 +152,7 @@ func grokGitConfig(values map[string]string) string {
 	write("user", "name", "email", "useconfigonly")
 	write("author", "name", "email")
 	write("committer", "name", "email")
-	write("core", "excludesfile", "attributesfile")
+	write("core", "excludesfile", "attributesfile", "hookspath", "autocrlf", "safecrlf", "eol")
 	out.WriteString(grokLFSConfig(values))
 	return out.String()
 }
@@ -165,8 +176,13 @@ func grokLFSConfig(values map[string]string) string {
 			return lfsRequired
 		}
 	}
-	if _, ok := values["filter.lfs.required"]; !ok && filters.Len() == 0 {
-		return ""
+	if filters.Len() == 0 {
+		// A missing or explicitly false setting alone does not enable LFS.
+		// parseGrokGitSettings already maps a bare "required" key to true.
+		switch strings.ToLower(values["filter.lfs.required"]) {
+		case "", "false", "no", "off", "0":
+			return ""
+		}
 	}
 	return lfsRequired + filters.String()
 }

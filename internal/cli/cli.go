@@ -234,7 +234,8 @@ Starts the host in the work root declared by the Agent System.
 Grok requires an interactive terminal and separate project trust for each run.
 --trust-grok-project grants that trust for this session only (--host grok).
 Trust can cover the whole Git repository, including a linked worktree's main
-checkout. --accept-warnings leaves the trust question unanswered.
+checkout. Git commands can run configured hooks in the session sandbox.
+--accept-warnings leaves the trust question unanswered.
 `,
 	"remove": `Usage:
   a2h remove <system-id>

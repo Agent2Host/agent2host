@@ -10,6 +10,28 @@ import (
 	"github.com/agent2host/agent2host/internal/adapter"
 )
 
+type grokTestGit struct {
+	t               *testing.T
+	dir, home, path string
+}
+
+func (g grokTestGit) run(args ...string) (string, error) {
+	cmd := exec.Command("/usr/bin/git", args...)
+	cmd.Dir = g.dir
+	cmd.Env = []string{"HOME=" + g.home, "PATH=" + g.path, "GIT_CONFIG_NOSYSTEM=1"}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (g grokTestGit) must(args ...string) string {
+	g.t.Helper()
+	out, err := g.run(args...)
+	if err != nil {
+		g.t.Fatalf("git %v: %v %s", args, err, out)
+	}
+	return out
+}
+
 func TestGrokGitIdentity(t *testing.T) {
 	if _, err := os.Stat("/usr/bin/git"); err != nil {
 		t.Skip("system Git unavailable")
@@ -23,17 +45,8 @@ func TestGrokGitIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := filepath.Join(p.Private, adapter.GrokUserHomeRel)
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("/usr/bin/git", args...)
-		cmd.Dir = work
-		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1"}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %s: %v %s", args, err, out)
-		}
-		return strings.TrimSuffix(string(out), "\n")
-	}
+	g := grokTestGit{t, work, home, "/usr/bin:/bin"}
+	git := func(args ...string) string { return strings.TrimSuffix(g.must(args...), "\n") }
 	git("init", "-q")
 	git("config", "--local", "user.name", "Repository Name")
 	writeTestFile(t, filepath.Join(p.UserHome, ".config/git/config"), "[user]\n name = Old\n email = xdg@example.invalid\n")
@@ -54,7 +67,7 @@ func TestGrokGitIdentity(t *testing.T) {
 [committer]
  email = committer@example.invalid
 [core]
- hooksPath = forbidden
+ sshCommand = forbidden
 `)
 	writeTestFile(t, filepath.Join(p.UserHome, ".git-credentials"), "forbidden")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(p.UserHome, ".git-credentials"))
@@ -141,21 +154,8 @@ func TestGrokGitStaging(t *testing.T) {
 			if variant == "missing helper" {
 				path = t.TempDir()
 			}
-			run := func(args ...string) (string, error) {
-				cmd := exec.Command("/usr/bin/git", args...)
-				cmd.Dir = p.WorkingDir
-				cmd.Env = []string{"HOME=" + session, "PATH=" + path, "GIT_CONFIG_NOSYSTEM=1"}
-				data, err := cmd.CombinedOutput()
-				return string(data), err
-			}
-			git := func(args ...string) string {
-				t.Helper()
-				out, err := run(args...)
-				if err != nil {
-					t.Fatalf("git %v: %v %s", args, err, out)
-				}
-				return out
-			}
+			g := grokTestGit{t, p.WorkingDir, session, path}
+			git, run := g.must, g.run
 			git("init", "-q")
 			xdg := filepath.Join(p.UserHome, ".config")
 			if variant == "xdg" {
@@ -213,5 +213,117 @@ func TestGrokGitStaging(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGrokGitCommitChecks(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		t.Skip("system Git unavailable")
+	}
+	for _, hooks := range []string{"~/global checks", ".githooks"} {
+		t.Run(hooks, func(t *testing.T) {
+			p := Prepared{HostID: adapter.HostGrok, WorkingDir: t.TempDir(), UserHome: t.TempDir(), Private: t.TempDir()}
+			if err := prepareNativeSession(p); err != nil {
+				t.Fatal(err)
+			}
+			home := filepath.Join(p.Private, adapter.GrokUserHomeRel)
+			g := grokTestGit{t, p.WorkingDir, home, "/usr/bin:/bin"}
+			git, run := g.must, g.run
+			git("init", "-q")
+			config := filepath.Join(p.UserHome, ".gitconfig")
+			body := "[user]\n name = Fixture\n email = test@example.invalid\n[include]\n path = ~/commit-rules\n"
+			writeTestFile(t, config, body)
+			writeTestFile(t, filepath.Join(p.UserHome, "commit-rules"), "[core]\n hooksPath = "+hooks+"\n autocrlf = input\n safecrlf = warn\n eol = lf\n")
+			dir := filepath.Join(p.WorkingDir, hooks)
+			if strings.HasPrefix(hooks, "~/") {
+				dir = filepath.Join(p.UserHome, strings.TrimPrefix(hooks, "~/"))
+			}
+			hook := filepath.Join(dir, "pre-commit")
+			writeTestFile(t, hook, "#!/bin/sh\necho fixture-pre-commit >&2\nexit 1\n")
+			if err := os.Chmod(hook, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := prepareGrokGitConfig(p, "", false); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(p.WorkingDir, "lines.txt"), "a\r\nb\r\n")
+			git("add", "lines.txt")
+			if text := git("cat-file", "blob", ":lines.txt"); text != "a\nb\n" {
+				t.Fatalf("unexpected staged bytes %q", text)
+			}
+			if git("config", "core.safecrlf") != "warn\n" || git("config", "core.eol") != "lf\n" {
+				t.Fatal("lost line ending policy")
+			}
+			if out, err := run("commit", "-m", "fixture"); err == nil || !strings.Contains(out, "fixture-pre-commit") {
+				t.Fatalf("pre-commit hook did not stop commit: %v %q", err, out)
+			}
+			if _, err := run("rev-parse", "--verify", "HEAD"); err == nil {
+				t.Fatal("unexpected commit")
+			}
+			git("config", "--local", "core.hooksPath", ".local-hooks")
+			if git("config", "core.hooksPath") != ".local-hooks\n" {
+				t.Fatal("repository override lost")
+			}
+			git("config", "--global", "core.autocrlf", "false")
+			if got, err := os.ReadFile(config); err != nil || string(got) != body {
+				t.Fatal("wrote to the original Git configuration")
+			}
+		})
+	}
+}
+
+func TestGrokLFSRequiredWithoutFilters(t *testing.T) {
+	for _, value := range []string{"false", "FaLsE", "off", "NO", "0", ""} {
+		if got := grokLFSConfig(map[string]string{"filter.lfs.required": value}); got != "" {
+			t.Errorf("unexpected LFS requirement for %q: %q", value, got)
+		}
+	}
+	for _, value := range []string{"true", "yes", "1", "invalid"} {
+		if got := grokLFSConfig(map[string]string{"filter.lfs.required": value}); got != lfsRequired {
+			t.Errorf("lost LFS requirement for %q: %q", value, got)
+		}
+	}
+	for _, command := range []string{"git-lfs filter-process", "custom filter"} {
+		got := grokLFSConfig(map[string]string{"filter.lfs.required": "false", "filter.lfs.process": command})
+		if !strings.HasPrefix(got, lfsRequired) || strings.Contains(got, "custom filter") {
+			t.Errorf("unsafe filter config for %q: %q", command, got)
+		}
+	}
+}
+
+func TestGrokGitDisabledLFSAndBrokenRepo(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		t.Skip("system Git unavailable")
+	}
+	p := Prepared{HostID: adapter.HostGrok, WorkingDir: t.TempDir(), UserHome: t.TempDir(), Private: t.TempDir()}
+	if err := prepareNativeSession(p); err != nil {
+		t.Fatal(err)
+	}
+	g := grokTestGit{t, p.WorkingDir, p.UserHome, "/usr/bin:/bin"}
+	writeTestFile(t, filepath.Join(p.UserHome, ".gitconfig"), "[filter \"lfs\"]\n required = false\n")
+	g.must("init", "-q")
+	writeTestFile(t, filepath.Join(p.WorkingDir, ".gitattributes"), "*.bin filter=lfs -text\n")
+	writeTestFile(t, filepath.Join(p.WorkingDir, "plain.bin"), "test\n")
+	g.must("add", "plain.bin")
+	g.must("rm", "--cached", "plain.bin")
+	if err := prepareGrokGitConfig(p, "", false); err != nil {
+		t.Fatal(err)
+	}
+	g.home = filepath.Join(p.Private, adapter.GrokUserHomeRel)
+	g.must("add", "plain.bin")
+
+	writeTestFile(t, filepath.Join(p.WorkingDir, ".git/config"), "[broken local config\n")
+	if err := prepareGrokGitConfig(p, "", false); err == nil || !strings.Contains(err.Error(), ".git/config") {
+		t.Errorf("expected local Git config hint: %v", err)
+	}
+}
+
+func TestGrokGitBooleanSettings(t *testing.T) {
+	cfg := parseGrokGitSettings("global\x00core.autocrlf\x00global\x00core.safecrlf\x00global\x00filter.lfs.required\n\x00")
+	if cfg["core.autocrlf"] != "true" || cfg["core.safecrlf"] != "true" || grokLFSConfig(cfg) != "" {
+		t.Fatal("confused bare and explicitly empty Git settings")
+	}
+	if parseGrokGitSettings("global\x00core.hookspath\x00") != nil {
+		t.Fatal("accepted a missing Git hook path")
 	}
 }

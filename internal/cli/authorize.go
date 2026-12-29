@@ -100,7 +100,8 @@ func confirmGrokTrust(opts AuthorizeOpts, plans *adapter.Plans) error {
 	}
 	if _, err := fmt.Fprintf(opts.Stderr, "Grok will open %q.\n"+
 		"Trust applies to %q for this session only.\n"+
-		"It can cover the whole Git repository, including a linked worktree's main checkout, and activate project instructions and Skills.\n", project, root); err != nil {
+		"It can cover the whole Git repository, including a linked worktree's main checkout, and activate project instructions and Skills.\n"+
+		"Git commands can run configured Git hooks in the session sandbox.\n", project, root); err != nil {
 		return err
 	}
 	if !opts.TrustGrokProject {

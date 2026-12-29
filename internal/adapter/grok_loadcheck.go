@@ -210,7 +210,8 @@ func checkGrokInspection(raw string, probe ProbeResult, np NativeProjectionPlan,
 		ConfigWarnings    []json.RawMessage
 		ExternalCompat    struct {
 			Cells []struct {
-				Enabled bool
+				Vendor, Surface string
+				Enabled         *bool
 			}
 		}
 		Skills []struct {
@@ -250,13 +251,19 @@ func checkGrokInspection(raw string, probe ProbeResult, np NativeProjectionPlan,
 	if !grokWarningsOK(info.ConfigWarnings, np) {
 		return fmt.Errorf("%w: Grok %s reported an unexpected session configuration warning", ErrLoadCheck, info.GrokVersion)
 	}
-	if len(info.ExternalCompat.Cells) == 0 {
-		return fmt.Errorf("%w: Grok did not report other Host integrations", ErrLoadCheck)
-	}
+	// Project preflight skips Claude and Cursor Skills only because these
+	// imports are disabled. A missing setting does not establish that.
+	disabledSkills := make(map[string]bool)
 	for _, cell := range info.ExternalCompat.Cells {
-		if cell.Enabled {
-			return fmt.Errorf("%w: Grok would import another Host's settings", ErrLoadCheck)
+		if cell.Enabled == nil || *cell.Enabled {
+			return fmt.Errorf("%w: Grok did not confirm that other Host integrations are disabled", ErrLoadCheck)
 		}
+		if cell.Surface == "skills" {
+			disabledSkills[cell.Vendor] = true
+		}
+	}
+	if !disabledSkills["claude"] || !disabledSkills["cursor"] {
+		return fmt.Errorf("%w: Grok %s did not confirm that Claude and Cursor Skill imports are disabled", ErrLoadCheck, info.GrokVersion)
 	}
 	if np.Layout == nil || len(info.Skills) != len(np.Layout.SkillDescriptions) {
 		return fmt.Errorf("%w: Grok did not load the expected Skills", ErrLoadCheck)

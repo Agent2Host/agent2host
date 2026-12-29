@@ -29,7 +29,9 @@ const grokTestVersion = "grok 2.0.25 (build, public 1.0.116) [unified]"
 const grokTestHelp = "Grok Build TUI\nUsage: grok [OPTIONS] [PROMPT]... [COMMAND]\n--sandbox --permission-mode --no-memory --no-subagents --disallowed-tools --disable-web-search --trust --no-leader"
 const grokTestInspect = `{
 	"grokVersion":"2.0.25",
-	"externalCompat":{"cells":[{"surface":"sessions","enabled":false}]},
+	"externalCompat":{"cells":[{"surface":"sessions","enabled":false},
+		{"vendor":"claude","surface":"skills","enabled":false},
+		{"vendor":"cursor","surface":"skills","enabled":false}]},
 	"projectInstructions":[{"path":"/inspection/.a2h-grok/rules/a2h.md","scope":"global","fileType":"rules","sizeBytes":4}],
 	"permissions":{"loaded":3,"sources":["/inspection/.a2h-grok/requirements.toml (requirements)"],
 	"mcpManagedServersOnly":"enforced","enforced":[
@@ -351,6 +353,25 @@ func TestGrokClaudeMarkerRequiresIndependentPermissionCheck(t *testing.T) {
 	} {
 		if err := check(bad); !errors.Is(err, ErrLoadCheck) || !strings.Contains(err.Error(), "2.0.26") {
 			t.Errorf("expected a version-specific inspection failure, got %v", err)
+		}
+	}
+}
+
+func TestGrokChecksDisabledSkillImports(t *testing.T) {
+	p := ProbeResult{HostVersion: grokTestVersion}
+	np := grokLoadCheckPlans().Projection
+	for _, vendor := range []string{"claude", "cursor"} {
+		cell := `"vendor":"` + vendor + `","surface":"skills","enabled":false`
+		for _, changed := range []string{
+			strings.Replace(cell, vendor, "other", 1),
+			strings.Replace(cell, "skills", "rules", 1),
+			strings.Replace(cell, "false", "true", 1),
+			strings.TrimSuffix(cell, `,"enabled":false`),
+		} {
+			raw := strings.Replace(grokTestInspect, cell, changed, 1)
+			if err := checkGrokInspection(raw, p, np, "/inspection"); !errors.Is(err, ErrLoadCheck) {
+				t.Errorf("accepted uncertain Skill import status %s: %v", changed, err)
+			}
 		}
 	}
 }
