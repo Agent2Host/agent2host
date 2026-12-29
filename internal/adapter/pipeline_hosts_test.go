@@ -58,6 +58,7 @@ func TestCodeReviewerDefaultNetworkDeny(t *testing.T) {
 		adapter.HostKiro:           "allowed_with_warnings",
 		adapter.HostCodex:          "allowed_with_warnings",
 		adapter.HostAntigravityCLI: "allowed_with_warnings",
+		adapter.HostGrok:           "allowed_with_warnings",
 	}
 	for host, decision := range want {
 		out, err := adapter.RunPipeline(reg, host, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
@@ -74,7 +75,7 @@ func TestCodeReviewerDefaultNetworkDeny(t *testing.T) {
 func TestWebResearcherNetworkAllow(t *testing.T) {
 	run := registerOfficial(t, "research-lab", "web-researcher")
 	reg := committed.New(foundLook(), stubVersion)
-	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI} {
+	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI, adapter.HostGrok} {
 		out, err := adapter.RunPipeline(reg, host, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
 		if err != nil {
 			t.Fatalf("%s: %v", host, err)
@@ -92,7 +93,7 @@ func TestWebResearcherNetworkAllow(t *testing.T) {
 func TestReleaseNotesOmittedIsolationIsUsable(t *testing.T) {
 	run := registerOfficial(t, "dev-studio", "release-notes")
 	reg := committed.New(foundLook(), stubVersion)
-	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI} {
+	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI, adapter.HostGrok} {
 		out, err := adapter.RunPipeline(reg, host, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
 		if err != nil {
 			t.Fatalf("%s: %v", host, err)
@@ -161,7 +162,7 @@ func TestProjectRejectsTamperedAssessIntent(t *testing.T) {
 func TestMCPIsolationHostEnforcedWhenPlanned(t *testing.T) {
 	run := registerOfficial(t, "dev-studio", "code-reviewer")
 	reg := committed.New(foundLook(), stubVersion)
-	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI} {
+	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI, adapter.HostGrok} {
 		ev, err := adapter.EvaluatePipeline(reg, host, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
 		if err != nil {
 			t.Fatal(err)

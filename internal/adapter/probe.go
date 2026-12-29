@@ -34,6 +34,9 @@ func ProbeBinary(hostID, bin string, look LookPathFunc, version VersionFunc) (Pr
 	if look == nil {
 		look = defaultLookPath
 	}
+	if version == nil && hostID == HostGrok {
+		version = grokVersion
+	}
 	if version == nil {
 		version = defaultVersion
 	}

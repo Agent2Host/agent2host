@@ -32,6 +32,8 @@ type PreflightInput struct {
 	AskEveryCommand bool
 	// Subagents means that the planned session lets the Agent start them.
 	Subagents bool
+	// ReadOnly excludes a project in a parent directory Grok must keep writable.
+	ReadOnly bool
 }
 
 // CheckSession refuses what would take the place of this session's own files,
@@ -153,6 +155,9 @@ var antigravityDirNames = []string{".agents", ".agent", "_agents", "_agent"}
 // most Hosts an Agent or Skill in the project wins over the copy in the session
 // folder, and that Claude Code also prefers the user's own Skills.
 func CheckNameConflicts(in PreflightInput) error {
+	if in.HostID == HostGrok {
+		return checkGrokProject(in)
+	}
 	if in.HostID == HostCodex {
 		// The Codex role is session text, not a named file, and codexOtherSkills
 		// finds the Skills that the session turns off.

@@ -1,21 +1,17 @@
 # Native hosts and compatibility
 
-Agent2Host is intentionally not another agent host. Claude Code, Kiro, Codex, and Antigravity CLI each have their own configuration models, session interfaces, tool approval behavior, and version-specific features. Agent2Host prepares a selected Agent for one of them and launches that host's own process.
+Agent2Host opens a named Agent in the host you choose. Claude Code, Kiro, Codex, Antigravity CLI, and Grok Build CLI each have their own configuration, tools, approval prompts, and version-specific features.
 
 ## What stays native
 
-After `a2h run`, the host owns the conversation and model interaction:
+After `a2h run`, you work in the host's own interface. The host handles the conversation, model, and native tools. The Agent System declares the file, network, shell, and sandbox limits for the session. Agent2Host configures the selected MCP servers and disables [tools and plugins](../reference/hosts-and-limits.md#other-current-limitations) that could bypass the Agent's limits.
 
-- Claude Code remains Claude Code.
-- Kiro remains Kiro.
-- Codex remains Codex.
-- Antigravity CLI remains Antigravity CLI.
-
-Agent2Host does not add a unified chat window or pretend that every host has identical controls.
-
-Each host also keeps its own native tools. Agent2Host does not replace that tool set with a portable short list. The Agent System declares access scope—files, network, shell confirmation, and sandbox—and Agent2Host writes those limits into the selected host.
-
-`a2h run` starts the Claude Code, Kiro, Codex, or Antigravity CLI already installed on this machine, with that installation's own login and settings. There are three exceptions: a session uses only the MCP servers its Agent declares; settings in the project folder that would turn off the Agent's own hooks and Skills or widen its limits do not apply to it; and [some built-in tools and plugins](../reference/hosts-and-limits.md#other-current-limitations) that could go around those limits are off. Claude and Antigravity keep their usual native homes. Codex keeps `~/.codex` for login and user config, starts in the approved project, and loads this session's skills from a per-run `HOME` under the run-private directory. Kiro keeps the real user home for login, and loads this session's agents and skills from a per-run `KIRO_HOME` under the run-private directory. The Agent SOP and the declared scope are added for that session only.
+| Host | Where the session gets its settings |
+| --- | --- |
+| Claude Code and Antigravity CLI | Both keep their usual home directories and receive additional session files. |
+| Codex | `~/.codex` supplies login and user configuration. A temporary `HOME` holds the session's Skills. |
+| Kiro | The user home supplies login. A temporary `KIRO_HOME` holds the Agent and Skills. |
+| [Grok Build CLI](../reference/hosts-and-limits.md#grok-build-cli) | Grok can reuse the saved login. Temporary `HOME` and `GROK_HOME` directories hold session settings, instructions, and Skills. |
 
 Kiro and Codex can run two Agent2Host sessions at the same time for the same user, including different projects, the same role name, or the same `A2H_HOME`. Each session loads only its own temporary agent or skill files. If a destination already exists or a parent is a symbolic link, startup stops and reports the conflicting path. Agent2Host leaves the existing file in place. A run is refused when the host could use an Agent or Skill with the same name from the project instead of the session's own. Codex turns such a Skill of the project off for the session.
 

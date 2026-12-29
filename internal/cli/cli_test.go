@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -244,11 +245,27 @@ func TestCLICommandHelp(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%v: code %d stderr=%q", args, code, errb.String())
 		}
-		if !strings.Contains(out.String(), "a2h run") || !strings.Contains(out.String(), "--project") {
-			t.Fatalf("%v: stdout %q", args, out.String())
+		for _, want := range []string{"a2h run", "--project", "--trust-grok-project", "interactive terminal", "whole Git repository"} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("%v: missing %q in stdout %q", args, want, out.String())
+			}
 		}
 		if strings.Contains(out.String(), "resolve") {
 			t.Fatalf("%v: must not list resolve", args)
+		}
+	}
+}
+
+func TestCLIHelpListsHostIDs(t *testing.T) {
+	for _, args := range [][]string{{"a2h", "help"}, {"a2h", "check", "--help"}, {"a2h", "run", "--help"}} {
+		var out, errb bytes.Buffer
+		if code := cli.Main(args, &out, &errb); code != cli.ExitOK {
+			t.Fatalf("%v: code %d stderr=%q", args, code, errb.String())
+		}
+		for _, id := range []string{"claude-code", "kiro", "codex", "antigravity-cli", "grok"} {
+			if !strings.Contains(out.String(), id) {
+				t.Errorf("%v missing %s in %s", args, id, out.String())
+			}
 		}
 	}
 }
@@ -377,12 +394,36 @@ func TestCLICheckProjectsScopedSecrets(t *testing.T) {
 	}
 }
 
+// Grok refuses a read-only project under a writable temporary directory.
+// The repository itself can be there too. Use an existing Go package for
+// these check-only tests, which never run a host in that directory.
+func readOnlyCheckProject(t *testing.T, host string) string {
+	t.Helper()
+	if host == "grok" {
+		return filepath.Join(runtime.GOROOT(), "src", "fmt")
+	}
+	return t.TempDir()
+}
+
+func TestCLIGrokReadOnlyRefusesTemporaryProject(t *testing.T) {
+	home, restore := registerOfficialCLI(t, "dev-studio")
+	defer restore()
+	for _, verb := range []string{"check", "run"} {
+		var out, errb bytes.Buffer
+		code := cli.Main([]string{"a2h", "--home", home, verb, "dev-studio/release-notes", "--host", "grok", "--project", t.TempDir()}, &out, &errb)
+		if code != cli.ExitRefused || !strings.Contains(errb.String(), "writable temporary directory") || strings.Contains(errb.String(), "[y/N]") {
+			t.Fatalf("%s: exit %d, stderr=%q", verb, code, errb.String())
+		}
+		assertNoRunDirs(t, home)
+	}
+}
+
 func TestCLICheckReleaseNotesOmittedIsolation(t *testing.T) {
 	home, restore := registerOfficialCLI(t, "dev-studio")
 	defer restore()
-	project := t.TempDir()
-	for _, host := range []string{"claude-code", "kiro", "codex", "antigravity-cli"} {
+	for _, host := range committed.Default().HostIDs() {
 		var out, errb bytes.Buffer
+		project := readOnlyCheckProject(t, host)
 		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/release-notes", "--host", host, "--project", project}, &out, &errb)
 		if code != 0 {
 			t.Fatalf("%s release-notes check exit %d: %s\n%s", host, code, errb.String(), out.String())
@@ -408,10 +449,11 @@ func TestCLICheckCodeReviewerAllCommittedHosts(t *testing.T) {
 		"kiro":            "allowed_with_warnings",
 		"codex":           "allowed_with_warnings",
 		"antigravity-cli": "allowed_with_warnings",
+		"grok":            "allowed_with_warnings",
 	}
 	for host, decision := range want {
 		var out, errb bytes.Buffer
-		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/code-reviewer", "--host", host}, &out, &errb)
+		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/code-reviewer", "--host", host, "--project", readOnlyCheckProject(t, host)}, &out, &errb)
 		if decision == "refused" {
 			if code != cli.ExitRefused {
 				t.Fatalf("%s check exit %d: %s", host, code, errb.String())
@@ -470,8 +512,7 @@ func registerOfficialCLI(t *testing.T, system string) (home string, restore func
 func TestCLICheckStrictReadRefusesAllCommittedHosts(t *testing.T) {
 	home, restore := registerOfficialCLI(t, "dev-studio")
 	defer restore()
-	hosts := []string{"claude-code", "kiro", "codex", "antigravity-cli"}
-	for _, host := range hosts {
+	for _, host := range committed.Default().HostIDs() {
 		var out, errb bytes.Buffer
 		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/code-reviewer", "--host", host, "--require-strict-read"}, &out, &errb)
 		if code != cli.ExitRefused {
@@ -495,10 +536,11 @@ func TestCLICheckDeployGuard(t *testing.T) {
 		"kiro":            "refused",
 		"codex":           "allowed_with_warnings",
 		"antigravity-cli": "refused",
+		"grok":            "allowed_with_warnings",
 	}
 	for host, decision := range want {
 		var out, errb bytes.Buffer
-		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "ops-desk/deploy-guard", "--host", host}, &out, &errb)
+		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "ops-desk/deploy-guard", "--host", host, "--project", readOnlyCheckProject(t, host)}, &out, &errb)
 		if decision == "refused" && code != cli.ExitRefused {
 			t.Fatalf("%s exit %d want refused", host, code)
 		}
@@ -520,10 +562,11 @@ func TestCLICheckWithoutStrictReadStillAllowed(t *testing.T) {
 		"kiro":            "allowed_with_warnings",
 		"codex":           "allowed_with_warnings",
 		"antigravity-cli": "allowed_with_warnings",
+		"grok":            "allowed_with_warnings",
 	}
 	for host, decision := range want {
 		var out, errb bytes.Buffer
-		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/code-reviewer", "--host", host}, &out, &errb)
+		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/code-reviewer", "--host", host, "--project", readOnlyCheckProject(t, host)}, &out, &errb)
 		if decision == "refused" {
 			if code != cli.ExitRefused {
 				t.Fatalf("%s check exit %d: %s", host, code, errb.String())

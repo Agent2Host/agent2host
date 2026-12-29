@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ type AuthorizeOpts struct {
 	Pctx              adapter.ProjectionContext
 	Agent2HostVersion string
 	AcceptWarnings    bool
+	TrustGrokProject  bool
 	RequireStrictRead bool
 	TTY               bool
 	Stdin             io.Reader
@@ -27,7 +29,8 @@ type AuthorizeOpts struct {
 }
 
 // AuthorizeExecute evaluates, applies warning policy, then Projects and mints.
-// Decline / refuse must not Project. check must not call this.
+// Grok trust requires a separate decision after the plans have been checked.
+// check must not call this.
 func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility.Report, error) {
 	ev, err := adapter.EvaluatePipeline(opts.Registry, opts.Host, opts.Run, opts.Pctx, opts.Agent2HostVersion, adapter.RunPolicy{
 		RequireStrictRead: opts.RequireStrictRead,
@@ -38,6 +41,16 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 	}
 	if ev.Report.Decision == "refused" && ev.RefuseReason != "" {
 		return nil, ev.Report, fmt.Errorf("%w: %s", ErrExecuteRefused, ev.RefuseReason)
+	}
+	if opts.Host == adapter.HostGrok && ev.Report.Decision != "refused" {
+		if !opts.TTY {
+			ev.Report.Decision = "refused"
+			return nil, ev.Report, fmt.Errorf("%w: Grok requires an interactive terminal even with --trust-grok-project", ErrExecuteRefused)
+		}
+		// Both prompts must see the same input, including any buffered lines.
+		if opts.Stdin != nil {
+			opts.Stdin = bufio.NewReader(opts.Stdin)
+		}
 	}
 	if opts.ShowStartNotice && ev.Report.Decision != "refused" {
 		printRunReadNotice(opts.Stderr, opts.RequireStrictRead, opts.Host, ev.Report, opts.Pctx)
@@ -64,11 +77,47 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 		ev.Report.Decision = "refused"
 		return nil, ev.Report, fmt.Errorf("%w: %s", ErrExecuteRefused, adapter.SafeRefuseReason(err))
 	}
+	if opts.Host == adapter.HostGrok {
+		if err := confirmGrokTrust(opts, &plans); err != nil {
+			if errors.Is(err, ErrExecuteRefused) {
+				ev.Report.Decision = "refused"
+			}
+			return nil, ev.Report, err
+		}
+	}
 	auth, err := MintAuthorization(ev.Report, plans, acc, opts.Host)
 	if err != nil {
 		return nil, ev.Report, err
 	}
 	return auth, ev.Report, nil
+}
+
+func confirmGrokTrust(opts AuthorizeOpts, plans *adapter.Plans) error {
+	project := opts.Pctx.SessionWorkRoot
+	root := adapter.GrokTrustRoot(project)
+	if opts.Stderr == nil || root == "" {
+		return fmt.Errorf("%w: cannot show the Grok project trust scope", ErrExecuteRefused)
+	}
+	if _, err := fmt.Fprintf(opts.Stderr, "Grok will open %q.\n"+
+		"Trust applies to %q for this session only.\n"+
+		"It can cover the whole Git repository, including a linked worktree's main checkout, and activate project instructions and Skills.\n", project, root); err != nil {
+		return err
+	}
+	if !opts.TrustGrokProject {
+		if _, err := fmt.Fprint(opts.Stderr, "Trust this project in Grok for this session? [y/N] "); err != nil {
+			return err
+		}
+		if err := readConfirmation(opts.Stdin, errGrokTrustDeclined); err != nil {
+			return err
+		}
+	}
+	if err := adapter.TrustGrokProject(plans, project); err != nil {
+		return fmt.Errorf("%w: %s", ErrExecuteRefused, adapter.SafeRefuseReason(err))
+	}
+	if plans.Launch.GrokTrustRoot != root || plans.Launch.GrokProject != project {
+		return fmt.Errorf("%w: Grok project trust scope changed. Review the project and try again", ErrExecuteRefused)
+	}
+	return nil
 }
 
 // MintAuthorization binds this Report and these exact Plans. Runtime does

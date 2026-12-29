@@ -40,6 +40,8 @@ func localLoadCheck(probe ProbeResult, plans Plans) error {
 		return checkCodexProjection(probe, plans)
 	case HostKiro:
 		return checkKiroProjection(probe, plans)
+	case HostGrok:
+		return checkGrokProjection(probe, plans)
 	case HostAntigravityCLI:
 		return checkAntigravityProjection(probe, plans)
 	default:
@@ -533,6 +535,9 @@ func (lp LaunchPlan) checkPathTokens(args []string, dir string) []string {
 }
 
 func nativeLoadCheck(probe ProbeResult, plans Plans) error {
+	if probe.HostID == HostGrok {
+		return nativeGrokLoadCheck(probe, plans)
+	}
 	if probe.Executable == "" {
 		return nil
 	}

@@ -77,6 +77,12 @@ func deliveredHooks(hostID string, doc map[string]any) map[string][]deliveredCom
 	grouped := func(event string, groups any) {
 		for _, raw := range anyList(groups) {
 			group, _ := raw.(map[string]any)
+			// Grok's first PreToolUse group blocks extra tools published
+			// by a declared MCP server. Its complete matcher and command
+			// are verified by Grok's semantic check.
+			if hostID == HostGrok && event == HookBeforeToolCall && grokMCPGuard(group) {
+				continue
+			}
 			for _, entry := range anyList(group["hooks"]) {
 				add(event, entry)
 			}
@@ -87,7 +93,7 @@ func deliveredHooks(hostID string, doc map[string]any) map[string][]deliveredCom
 		"PostToolUse": HookAfterToolCall, "Stop": HookAgentStop,
 	}
 	switch hostID {
-	case HostClaudeCode, HostCodex:
+	case HostClaudeCode, HostCodex, HostGrok:
 		hooks, _ := doc["hooks"].(map[string]any)
 		for name, event := range native {
 			grouped(event, hooks[name])
@@ -132,11 +138,21 @@ func deliveredHooks(hostID string, doc map[string]any) map[string][]deliveredCom
 	return out
 }
 
+func grokMCPGuard(group map[string]any) bool {
+	matcher, _ := group["matcher"].(string)
+	handlers := anyList(group["hooks"])
+	if !strings.HasPrefix(matcher, "^mcp__(?!(?:") || len(handlers) != 1 {
+		return false
+	}
+	handler, _ := handlers[0].(map[string]any)
+	return handler["type"] == "command" && handler["command"] == "exit 2" && handler["failClosed"] == true
+}
+
 // deliveredServers returns the MCP servers in Host config. Claude keeps its
 // tool allow-list in settings.json, so tools stay empty here for that Host.
 func deliveredServers(hostID string, doc map[string]any) map[string]deliveredCommand {
 	key := "mcpServers"
-	if hostID == HostCodex {
+	if hostID == HostCodex || hostID == HostGrok {
 		key = "mcp_servers"
 	}
 	servers, _ := doc[key].(map[string]any)
@@ -152,6 +168,14 @@ func deliveredServers(hostID string, doc map[string]any) map[string]deliveredCom
 		case HostCodex:
 			srv.tools = stringList(entry["enabled_tools"])
 			srv.env = stringList(entry["env_vars"])
+		case HostGrok:
+			permissions, _ := TOMLTable(doc, "permission")
+			prefix := "MCPTool(" + id + "__"
+			for _, rule := range stringList(permissions["allow"]) {
+				if name, ok := strings.CutPrefix(rule, prefix); ok && strings.HasSuffix(name, ")") {
+					srv.tools = append(srv.tools, strings.TrimSuffix(name, ")"))
+				}
+			}
 		case HostAntigravityCLI:
 			srv.tools = stringList(entry["enabledTools"])
 		case HostKiro:

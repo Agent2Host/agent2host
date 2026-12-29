@@ -10,7 +10,7 @@ var verifiedHostVersions = map[string][]string{
 	HostClaudeCode: {"2.1."},
 	HostKiro:       {"2.20.", "2.21."},
 	HostCodex:      {"0.149.", "0.180."},
-	// Antigravity CLI has no historically verified family. Admission still
+	// Antigravity CLI and Grok have no historically verified family. Admission still
 	// depends on discovered launch capabilities.
 }
 

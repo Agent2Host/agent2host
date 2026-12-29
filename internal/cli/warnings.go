@@ -15,6 +15,7 @@ var (
 	ErrExecuteRefused = errors.New("compatibility refused")
 	// ErrWarningsNotAccepted is a declined or missing Execute-bound confirmation.
 	ErrWarningsNotAccepted = errors.New("warnings not accepted")
+	errGrokTrustDeclined   = errors.New("Grok project trust declined")
 	// ErrAcceptanceMismatch is a prior acceptance that does not match this Report.
 	ErrAcceptanceMismatch = errors.New("warning acceptance does not match this report")
 )
@@ -78,8 +79,12 @@ func promptWarnings(r compatibility.Report, stdin io.Reader, stderr io.Writer) e
 		}
 		fmt.Fprint(stderr, "Start this session? [y/N] ")
 	}
+	return readConfirmation(stdin, ErrWarningsNotAccepted)
+}
+
+func readConfirmation(stdin io.Reader, declined error) error {
 	if stdin == nil {
-		return ErrWarningsNotAccepted
+		return declined
 	}
 	line, err := bufio.NewReader(stdin).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -89,7 +94,7 @@ func promptWarnings(r compatibility.Report, stdin io.Reader, stderr io.Writer) e
 	case "y", "yes":
 		return nil
 	default:
-		return ErrWarningsNotAccepted
+		return declined
 	}
 }
 

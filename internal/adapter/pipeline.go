@@ -111,7 +111,7 @@ func PreflightFor(run *space.ResolvedAgentRun, report compatibility.Report, prob
 	in := PreflightInput{
 		HostID: probe.HostID, HostVersion: probe.HostVersion, Executable: probe.Executable, WorkRoot: pctx.SessionWorkRoot,
 		UserHome: pctx.UserHome, AgentID: run.AgentID, MCPServers: IncludedMCPServerIDs(run, report),
-		AskEveryCommand: ShellExecuteDeclared(run) == "always",
+		AskEveryCommand: ShellExecuteDeclared(run) == "always", ReadOnly: !FSWriteAllowed(run),
 	}
 	keep := IncludedSkills(report)
 	for _, sk := range run.Skills {

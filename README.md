@@ -1,10 +1,10 @@
 # Agent2Host
 
-You already use Claude Code, Kiro, Codex, or Antigravity CLI — or you are about to. You want one agent (who it is, how it works, what it must not do, where it works) that you can open in any of those hosts without rewriting the setup each time. The host keeps its own tools. The Agent declares access scope.
+You already use Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI — or you are about to. You want one agent (who it is, how it works, what it must not do, where it works) that you can open in any of those hosts without rewriting the setup each time. The host keeps its own tools. The Agent declares access scope.
 
-Agent2Host does that. You write the agent as a folder, register a snapshot on this machine, check that the host you picked can honor the rules, then Agent2Host starts **that host's own process** with the login and settings already on this machine.
+Agent2Host does that. You write the agent as a folder, register a snapshot on this machine, check that the host you picked can honor the rules, then Agent2Host starts **that host's own process** with your existing login and [session settings](docs/concepts/native-hosts.md).
 
-It is not a new chat app and not a new model. It does not install Claude Code, Kiro, Codex, or Antigravity CLI, and it does not sign you in. If you only want to open those hosts and talk, you do not need Agent2Host.
+It is not a new chat app and not a new model. It does not install Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI, and it does not sign you in. If you only want to open those hosts and talk, you do not need Agent2Host.
 
 This is a public alpha, not a stable 1.0. `a2h version` prints the exact build.
 
@@ -18,7 +18,7 @@ Folder on disk
 ## Before you start
 
 1. You are on macOS or Linux. Real host sessions have been tested on macOS only; see [Install on Linux](docs/getting-started/install.md#linux).
-2. At least one supported host is already installed and signed in: `claude`, `kiro-cli`, `codex`, or `agy`.
+2. You've installed and signed in to at least one of `claude`, `kiro-cli`, `codex`, `agy`, or `grok`.
 3. You can use a normal terminal.
 
 `a2h help` and `a2h <command> --help` print usage.
@@ -29,6 +29,7 @@ Folder on disk
 | Kiro | `kiro` | `kiro-cli` |
 | Codex | `codex` | `codex` |
 | Antigravity CLI | `antigravity-cli` | `agy` |
+| Grok Build CLI | `grok` | `grok` |
 
 ## Install
 
@@ -90,6 +91,17 @@ a2h run dev-studio/release-notes --host claude-code --project /absolute/path/to/
 If you built from source here and did not copy `a2h` to `$HOME/bin`, use `./a2h`. Also available: `ops-desk`, `research-lab`.
 
 When `run` is allowed, you talk to the host, not to a second Agent2Host window.
+
+For **Grok Build CLI**, sign in with `grok` first. Check that `a2h help` lists `grok`. If your installed release predates this host, build from this checkout and use `./a2h`. Use an interactive terminal and an existing project you trust. This example needs read-only access, so its project must be outside system temporary folders.
+
+```bash
+a2h check dev-studio/release-notes --host grok --project /absolute/path/to/project
+a2h run dev-studio/release-notes --host grok --project /absolute/path/to/project
+```
+
+Agent2Host asks separately whether to trust the project for this session. Review both paths before agreeing. Trust can cover the whole Git repository, including the main checkout of a linked worktree. `--accept-warnings` leaves this decision to you.
+
+Read [Grok's session limits](docs/reference/hosts-and-limits.md#grok-build-cli) before using sensitive files. On macOS, Grok's network controls rely on proxy settings that some programs ignore.
 
 ### 2. Register a folder you already have
 

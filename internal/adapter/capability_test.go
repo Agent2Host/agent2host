@@ -101,6 +101,7 @@ func TestLiveInstalledHostsSelectKnownFormats(t *testing.T) {
 		{HostCodex, "codex", DialectCodexPermissionProfile},
 		{HostKiro, "kiro-cli", DialectKiroAgentJSONV2},
 		{HostAntigravityCLI, "agy", DialectAntigravitySettings},
+		{HostGrok, "grok", DialectGrok},
 	}
 	for _, tc := range cases {
 		probe, err := ProbeBinary(tc.host, tc.bin, nil, nil)

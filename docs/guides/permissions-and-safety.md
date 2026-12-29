@@ -77,7 +77,7 @@ This concerns user data. The host may still need to read its own executable, lib
 
 The host's file-reading tools are off for such an Agent. On Claude Code, Kiro and Antigravity CLI, Agent2Host embeds the Agent's own Skill documents and readable UTF-8 Context text directly in the instructions. The [original text and literal path tokens](../concepts/lifecycle.md#what-reaches-the-host) survive this step. Each Skill uses its [catalog header](../reference/source-format.md#skill-frontmatter). On Codex the Agent can read its session copies with a shell command.
 
-Only Kiro can give write access without read access. On the other hosts, an Agent with an empty `read` list cannot write either. Both `check` and `run` report that limit.
+Only Kiro can give write access without read access. On Grok Build CLI, `check` and `run` refuse an empty `read` list because Grok can load project instructions independently of its file tools. On Claude Code, Codex, and Antigravity CLI, an empty read list also disables writing.
 
 ## Network permission
 
@@ -97,6 +97,8 @@ Use `deny` when network access is not part of the Agent's job. It also turns off
 
 In our tests, `deny` stopped both `curl` and a Python program on Claude Code, Codex, and Antigravity CLI. On Kiro CLI 2.x it stopped `curl` only; the Python program still reached the network, so do not treat a Kiro session as offline. `allow` does not turn off a host's own sandbox: Claude Code asks before it contacts a new site and blocked a server on the same machine, and Antigravity CLI blocked shell network access completely.
 
+On [Grok Build CLI](../reference/hosts-and-limits.md#grok-build-cli), `allow` can let Grok search the web without asking. The `deny` setting turns off web search and requests network restrictions for child processes. On macOS, those restrictions use proxy settings. Programs can ignore them, and local connections can still work. Grok documents stronger restrictions on Linux. Agent2Host has not verified them in a real Linux session.
+
 ## Read-only Agents and shell commands
 
 An empty `filesystem.write` list or `sandbox.mode: "read_only"` stops the host's file-writing tools on every host. When the two disagree, the stricter one applies. An empty `filesystem.read` list stops the file-reading tools. Shell commands are a separate path:
@@ -105,6 +107,7 @@ An empty `filesystem.write` list or `sandbox.mode: "read_only"` stops the host's
 | --- | --- |
 | Claude Code, Codex | No. The host sandbox blocks it. |
 | Antigravity CLI | No, while its terminal sandbox works. The sandbox blocked it in our tests with 1.6.3 on macOS. On a machine without that sandbox, each command asks first, and one that you approve is not limited. |
+| Grok Build CLI | Agent2Host requests a sandbox that denies project writes. Agent2Host refuses read-only projects in writable temporary folders. An Agent with no read access cannot start. |
 | Kiro CLI 2.x | Yes, once the command is allowed to run. Keep `shell_execute` at `on_boundary` so that the host asks first. |
 
 On Kiro CLI 2.x a shell command can also write outside the project, including the session's own files such as hook scripts. `check` and `run` print a notice when an Agent with `shell_execute: "never"` starts there. Agent2Host has not been tested in real sessions on Kiro CLI 3.x.
@@ -119,6 +122,7 @@ On Kiro CLI 2.x a shell command can also write outside the project, including th
 | Codex | Asks you first, or refuses when `shell_execute` is `never`. | The sandbox blocks it. Codex can ask you to run a command without it. |
 | Kiro CLI 2.x | Asks you first. | Not limited, once the command is allowed to run. |
 | Antigravity CLI | Asks you first. | The terminal sandbox blocks it, except in the system's temporary folders, `~/.cache`, and `~/Library/Caches`. A command that asks to leave the sandbox needs your approval. |
+| Grok Build CLI | Subject to the session sandbox and Grok's approval rules. | The profile permits writes to temporary directories and parts of the Grok session directory. A Git worktree can also need write access to the parent repository's Git data. |
 
 The exceptions come from the hosts' own sandboxes (seen on macOS with Claude Code 2.1.358 and Antigravity CLI 1.6.4). They also apply to a read-only Agent.
 
@@ -141,6 +145,8 @@ Example:
 ```
 
 `always` is the strictest request. If a host cannot guarantee a separate confirmation before every shell execution, `check` refuses that host rather than weakening the request silently. Codex is such a host: it has no setting that asks before every command. On Claude Code, a `PermissionRequest` hook in your settings or the project can answer the question for you, so `check` refuses an `always` Agent while there is such a hook and names the file. A plugin with such a hook is turned off for the session. `never` removes the Agent2Host requirement; a host or organization policy may still ask more often.
+
+Grok Build CLI supports `always` only on the specific build tested for per-command prompts. Check the full output of `grok --version` against `grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]`. Agent2Host refuses `always` on other builds. With `never`, Grok can still request approval under its own rules.
 
 ## Sandbox requirement
 
@@ -169,6 +175,8 @@ This is the default. Agent2Host still maps filesystem and network permissions, b
 This tells Agent2Host to refuse rather than fall back to an unsandboxed or writable session. A confirmation prompt cannot waive a required sandbox.
 
 On Antigravity CLI, Agent2Host cannot currently prove a required read-only or workspace sandbox, although it held in our tests. Official docs say `--sandbox` has no effect when the terminal sandbox is unavailable on that machine. `check` and `run` refuse that requirement, and `--accept-warnings` does not waive it. When the sandbox is not required, Agent2Host still asks the host to enable it.
+
+Grok Build CLI receives a session sandbox profile. Its `workspace_write` setting follows the effective write permission. Grok refuses to start if it cannot apply the profile. Use a project outside the system's temporary directories and install [bubblewrap on Linux](../getting-started/install.md#linux).
 
 The public format supports `read_only` and `workspace_write`. It intentionally does not accept a full-access or bypass mode.
 
@@ -285,9 +293,10 @@ Mature hosts expose similar ideas with different configuration languages:
 - [Codex configuration](https://developers.openai.com/codex/config-reference/) separates approval policy from sandbox and network settings.
 - [Kiro custom-agent configuration](https://kiro.dev/docs/cli/custom-agents/configuration-reference/) documents Kiro's own tool and permission model.
 - [Antigravity CLI permissions](https://antigravity.google/docs/permissions/) use native `allow`, `ask`, and `deny` `action(target)` rules, with denial taking precedence.
+- [Grok Build CLI](../reference/hosts-and-limits.md#grok-build-cli) combines native tool restrictions, a sandbox profile, and folder trust. The CLI's bundled user guide covers sandbox profiles in chapter 18 and permissions in chapter 22.
 
 Agent2Host follows the same separation of authorization, confirmation, and technical boundaries, but you **do not** copy those native JSON or TOML fields into an Agent System. Use Agent2Host's portable fields; the adapter generates host configuration for the current run.
 
-The public alpha was historically verified against Claude Code `2.1.*`, Kiro `2.20.*` and `2.21.*`, and Codex `0.149.*` and `0.180.*`. Antigravity CLI has no historically verified version family yet. Launch admission depends on capabilities discovered from the installed Host. Kiro's latest documentation may describe fields newer than the adapter emits, so it is design context—not a promise that the current adapter emits every latest field.
+The public alpha was historically verified against Claude Code `2.1.*`, Kiro `2.20.*` and `2.21.*`, and Codex `0.149.*` and `0.180.*`. Antigravity CLI and Grok Build CLI have no historically verified version families yet. Launch admission depends on capabilities discovered from the installed Host. Kiro's latest documentation may describe fields newer than the adapter emits, so it is design context—not a promise that the current adapter emits every latest field.
 
 Read [Supported hosts and limitations](../reference/hosts-and-limits.md) for the current guarantees and known gaps.

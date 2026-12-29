@@ -24,6 +24,9 @@ import (
 )
 
 var checkHosts = committed.Default()
+var hostHelp = "Hosts: " + strings.Join(checkHosts.HostIDs(), ", ")
+
+const runOptions = "<system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose] [--accept-warnings] [--trust-grok-project]"
 
 // SetCheckHostsForTest replaces the Host registry used by check. Tests only.
 func SetCheckHostsForTest(r *adapter.Registry) func() {
@@ -121,10 +124,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return cmdCheck(home, f.rest[0], f.host, f.project, f.requireStrictRead, f.jsonOut, stdout, stderr)
 	case "run":
 		if len(f.rest) < 1 || f.host == "" {
-			fmt.Fprintln(stderr, "usage: a2h run <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose] [--accept-warnings] [-- <native args>]")
+			fmt.Fprintln(stderr, "usage: a2h run "+runOptions)
 			return ExitUsage
 		}
-		return cmdRun(home, f.rest[0], f.rest[1:], f.host, f.project, f.requireStrictRead, f.jsonOut, f.verbose, f.acceptWarnings, stdout, stderr)
+		return cmdRun(home, f, stdout, stderr)
 	case "remove":
 		if len(f.rest) != 1 {
 			fmt.Fprintln(stderr, "usage: a2h remove <system-id>")
@@ -174,13 +177,13 @@ Commands:
   list
   inspect <system-id>/<agent-id>
   check   <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read]
-  run     <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose] [--accept-warnings]
+  run     `+runOptions+`
   remove  <system-id>
   clean   [--runtime] [--quarantine] [--host-state --host <id>] [--dry-run]
   version
   help
 
-Hosts: antigravity-cli, claude-code, kiro, codex
+`+hostHelp+`
 
 The host working folder is the work root declared by the Agent System,
 not the folder you registered from. See the README.
@@ -215,14 +218,23 @@ Lists registered systems. The id is from system.json, not the folder name.
 	"check": `Usage:
   a2h check <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read]
 
-Reports whether that host can start this agent. Does not launch the host.
+` + hostHelp + `
+
+Checks the installed host without opening a session.
 Does not create a missing fixed work root.
 `,
 	"run": `Usage:
-  a2h run <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose] [--accept-warnings]
+  a2h run ` + runOptions + `
+
+` + hostHelp + `
 
 Starts the host in the work root declared by the Agent System.
 --project is only valid when work_root.mode is invocation.
+
+Grok requires an interactive terminal and separate project trust for each run.
+--trust-grok-project grants that trust for this session only (--host grok).
+Trust can cover the whole Git repository, including a linked worktree's main
+checkout. --accept-warnings leaves the trust question unanswered.
 `,
 	"remove": `Usage:
   a2h remove <system-id>
@@ -253,6 +265,7 @@ type parsed struct {
 	home, host, cmd, project                    string
 	rest                                        []string
 	jsonOut, verbose, acceptWarnings            bool
+	trustGrokProject                            bool
 	requireStrictRead                           bool
 	runtimeScope, quarantine, hostState, dryRun bool
 	printVersion                                bool
@@ -290,6 +303,8 @@ func parseArgs(args []string) (parsed, error) {
 			f.verbose = true
 		case a == "--accept-warnings":
 			f.acceptWarnings = true
+		case a == "--trust-grok-project":
+			f.trustGrokProject = true
 		case a == "--require-strict-read":
 			f.requireStrictRead = true
 		case a == "--runtime":
@@ -320,6 +335,9 @@ func parseArgs(args []string) (parsed, error) {
 }
 
 func validateCommandFlags(f parsed) error {
+	if f.trustGrokProject && (f.cmd != "run" || f.host != adapter.HostGrok) {
+		return fmt.Errorf("--trust-grok-project is only valid with run --host grok")
+	}
 	cmd := f.cmd
 	if f.printHelp && (cmd == "" || cmd == "help") {
 		cmd = "help"
@@ -592,7 +610,11 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 	} else {
 		fmt.Fprintf(stdout, "decision:   %s\n", out.Report.Decision)
 		fmt.Fprintf(stdout, "activation: %s\n", out.Report.Activation.Mode)
-		fmt.Fprintf(stdout, "host:       %s %s\n", out.Report.Host.ID, out.Report.Host.Version)
+		version := out.Report.Host.Version
+		if host == adapter.HostGrok {
+			version = strings.TrimPrefix(version, "grok ")
+		}
+		fmt.Fprintf(stdout, "host:       %s %s\n", out.Report.Host.ID, version)
 		fmt.Fprintf(stdout, "subject:    %s/%s\n", out.Report.Subject.SystemID, out.Report.Subject.AgentID)
 		printSharedCredentialNotice(stderr, out.Report)
 		if out.Plans != nil {
@@ -613,12 +635,12 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 	return ExitOK
 }
 
-func cmdRun(home, target string, nativeArgs []string, host, project string, requireStrictRead, jsonOut, verbose, acceptWarnings bool, stdout, stderr io.Writer) int {
-	if err := runtime.RejectNativeArgs(nativeArgs); err != nil {
+func cmdRun(home string, f parsed, stdout, stderr io.Writer) int {
+	if err := runtime.RejectNativeArgs(f.rest[1:]); err != nil {
 		fmt.Fprintln(stderr, err)
 		return ExitUsage
 	}
-	sys, agent, err := space.ParseTarget(target)
+	sys, agent, err := space.ParseTarget(f.rest[0])
 	if err != nil {
 		printErr(stderr, err)
 		return exitParseTarget(err)
@@ -635,7 +657,7 @@ func cmdRun(home, target string, nativeArgs []string, host, project string, requ
 	}
 	// A proposed project may itself be under runs/. Refuse it before recovery
 	// can remove any files, even if the user accepts all warnings.
-	root, err := resolveAndPrintWorkRoot(run, home, project, stderr)
+	root, err := resolveAndPrintWorkRoot(run, home, f.project, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitWorkRoot(err)
@@ -652,14 +674,16 @@ func cmdRun(home, target string, nativeArgs []string, host, project string, requ
 		return ExitPrecondition
 	}
 	pctx = withSession(pctx, root)
+	host, jsonOut, verbose := f.host, f.jsonOut, f.verbose
 	auth, report, err := AuthorizeExecute(AuthorizeOpts{
 		Registry:          checkHosts,
 		Host:              host,
 		Run:               run,
 		Pctx:              pctx,
 		Agent2HostVersion: Version,
-		AcceptWarnings:    acceptWarnings,
-		RequireStrictRead: requireStrictRead,
+		AcceptWarnings:    f.acceptWarnings,
+		TrustGrokProject:  f.trustGrokProject,
+		RequireStrictRead: f.requireStrictRead,
 		TTY:               stdinIsTTY(),
 		Stdin:             os.Stdin,
 		Stderr:            stderr,

@@ -31,9 +31,20 @@ claude --version
 kiro-cli --version
 codex --version
 agy --version
+grok --version
 ```
 
 Run only the command for the host you chose. Complete its own sign-in flow, then return to `a2h check`.
+
+## Grok Build CLI does not start
+
+Check `a2h help` for the `grok` host id and `command -v grok` for the executable. If the id is absent, your Agent2Host binary predates Grok support. Use a build that lists this host. If Grok needs a login, open `grok` in your usual terminal and sign in there. Use `a2h run … --host grok` in an interactive terminal. Agent2Host asks for project trust separately from the warning prompt. Pressing Enter at the trust prompt cancels the run.
+
+For a configuration conflict, review the file named by `check` or choose a different work root. A read-only project must be outside `/tmp`, `/var/tmp`, and the system temporary directory. For a sandbox error, check the [Linux prerequisites](getting-started/install.md#linux). See [Grok Build CLI](reference/hosts-and-limits.md#grok-build-cli) for folder trust and permission limits.
+
+## Grok suggests a resume command after exit
+
+Agent2Host removes the temporary Grok home and local session data on exit. The suggested command cannot reopen that session. Use `a2h run` to start a fresh one.
 
 ## My `system.json` is rejected
 

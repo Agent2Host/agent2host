@@ -45,12 +45,12 @@ a2h inspect <system-id>/<agent-id>
 
 ```bash
 a2h check <system-id>/<agent-id> \
-  --host <claude-code|kiro|codex|antigravity-cli> \
+  --host <claude-code|kiro|codex|antigravity-cli|grok> \
   [--project <existing-directory>] \
   [--require-strict-read]
 ```
 
-Checks whether the selected host can start that Agent. It does not start a host or materialize a host configuration. A refusal prints the unmet requirement on stderr, including the feature and host when Agent2Host can name them. `--json` keeps the frozen compatibility report on stdout.
+Checks whether the selected host can start that Agent. Agent2Host may invoke host inspection commands and validate temporary configuration files. It leaves no running session. A refusal prints the unmet requirement on stderr, including the feature and host when Agent2Host can name them. `--json` keeps the frozen compatibility report on stdout.
 
 `--project` is valid only when the System uses current-project work-root mode. `--require-strict-read` asks Agent2Host to refuse unless it can make the stronger filesystem-read promise; see [Supported hosts and limitations](hosts-and-limits.md).
 
@@ -58,20 +58,22 @@ Checks whether the selected host can start that Agent. It does not start a host 
 
 ```bash
 a2h run <system-id>/<agent-id> \
-  --host <claude-code|kiro|codex|antigravity-cli> \
+  --host <claude-code|kiro|codex|antigravity-cli|grok> \
   [--project <existing-directory>] \
   [--require-strict-read] \
   [--verbose] \
-  [--accept-warnings]
+  [--accept-warnings] \
+  [--trust-grok-project]
 ```
 
 Prepares the native host for one Agent and starts it in the resolved work root.
 
 - `--project` applies only to current-project mode.
-- `run` refuses with exit code `1` when the host could use something with the same name from outside the session instead of the Agent's own: an Agent on Kiro, a Skill on Claude Code or Kiro, or an MCP server on Codex. `check` gives the same answer.
+- `run` exits with code `1` when a name conflict could cause the host to load a resource from outside the session. This applies to Agent names on Kiro, Skill names on Claude Code, Kiro, or Grok Build CLI, and MCP server names on Codex. `check` reports the same conflict.
 - `--require-strict-read` refuses launch unless the stronger read-boundary requirement holds.
 - `--verbose` prints run details after the session ends.
-- `--accept-warnings` accepts an `allowed_with_warnings` result for non-interactive scripts. Interactive terminals normally ask `Start this session? [y/N]`.
+- `--accept-warnings` accepts an `allowed_with_warnings` result. Interactive terminals normally ask `Start this session? [y/N]`.
+- `--trust-grok-project` applies only to `run --host grok`. It grants [Grok folder trust](hosts-and-limits.md#grok-build-cli) for this session. Without it, Agent2Host shows the scope and asks a separate question, even with `--accept-warnings`. Press Enter to cancel. Trust can cover the whole Git repository, including the main checkout of a linked worktree. Grok requires an interactive terminal even with both flags.
 
 The current alpha does **not** forward arbitrary native-host arguments. Do not append `-- <host arguments>`; the command rejects them intentionally.
 

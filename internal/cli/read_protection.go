@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"runtime"
 
 	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/compatibility"
@@ -56,10 +57,21 @@ func printStartQuestionNotice(w io.Writer, hostID string, terminal bool, report 
 	fmt.Fprintln(w, "Claude Code may ask about a new directory. It is Agent2Host's folder for this session. \"No, exit\" ends the session.")
 }
 
-// printHostLimitNotices names declared limits that real sessions showed this
-// Host does not apply, or applies more widely than declared.
+// printHostLimitNotices explains known gaps and extra restrictions before
+// the user decides whether to start a session.
 func printHostLimitNotices(w io.Writer, hostID string, run *space.ResolvedAgentRun, report compatibility.Report) {
-	if w == nil || run == nil || report.Decision == "refused" {
+	if w == nil || run == nil {
+		return
+	}
+	if report.Decision == "refused" {
+		if hostID == adapter.HostGrok {
+			if report.Security.Permissions.ReasonCode == "permission_overgrant" && !adapter.FSReadAllowed(run) {
+				fmt.Fprintln(w, "Grok can load project instructions even when file tools are off. This Agent forbids reading project files.")
+			}
+			if report.Security.Approvals.ReasonCode == "approval_weaker" && adapter.ShellExecuteDeclared(run) == "always" {
+				fmt.Fprintln(w, "This Grok build cannot guarantee a separate confirmation for every shell command this Agent runs.")
+			}
+		}
 		return
 	}
 	// Kiro CLI 3.x has a sandbox file, 2.x has none.
@@ -79,6 +91,16 @@ func printHostLimitNotices(w io.Writer, hostID string, run *space.ResolvedAgentR
 	}
 	if noSandbox && adapter.NetworkDenied(run) {
 		fmt.Fprintln(w, "This Agent asks for network access to be off, but this Host cannot fully turn it off. It blocks common commands such as curl; other programs can still connect.")
+	}
+	if hostID == adapter.HostGrok {
+		if runtime.GOOS == "darwin" && adapter.NetworkDenied(run) {
+			fmt.Fprintln(w, "Grok cannot guarantee offline operation on macOS. Programs that ignore proxy settings can still connect.")
+		}
+		// A session with MCP tools has a PreToolUse guard, even if the
+		// Agent did not declare any hooks of its own.
+		if len(adapter.IncludedHookBindings(hostID, run, report)) > 0 || len(adapter.IncludedMCPServerIDs(run, report)) > 0 {
+			fmt.Fprintln(w, "Grok requires folder trust to run session hooks. Review the project's instructions and Skills before granting it.")
+		}
 	}
 	if hostID == adapter.HostCodex {
 		if hooks := adapter.IncludedHookBindings(hostID, run, report); len(hooks) > 0 {

@@ -12,6 +12,7 @@ const (
 	DialectKiroAgentJSONV2        = "kiro-agent-json-v2"
 	DialectKiroAgentJSONV3        = "kiro-agent-json-v3"
 	DialectAntigravitySettings    = "antigravity-settings"
+	DialectGrok                   = "grok-agent"
 )
 
 // KiroEngineFlag selects the engine of one Kiro CLI session. Only the chat
@@ -46,6 +47,8 @@ func registeredFormats(hostID string) []FormatSpec {
 			{ID: DialectKiroAgentJSONV3, Required: []string{"--agent"}, Optional: []string{KiroEngineFlag}},
 			{ID: DialectKiroAgentJSONV2, Required: []string{"--agent"}, Optional: []string{KiroEngineFlag}},
 		}
+	case HostGrok:
+		return []FormatSpec{{ID: DialectGrok, Required: requiredFlags(HostGrok)}}
 	case HostAntigravityCLI:
 		return []FormatSpec{{
 			ID:       DialectAntigravitySettings,

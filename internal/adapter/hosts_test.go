@@ -82,7 +82,7 @@ func TestSelectUnknownHost(t *testing.T) {
 
 func TestDefaultRegistryIDs(t *testing.T) {
 	got := committed.Default().HostIDs()
-	want := []string{adapter.HostAntigravityCLI, adapter.HostClaudeCode, adapter.HostCodex, adapter.HostKiro}
+	want := []string{adapter.HostAntigravityCLI, adapter.HostClaudeCode, adapter.HostCodex, adapter.HostGrok, adapter.HostKiro}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("got %v want %v", got, want)
 	}

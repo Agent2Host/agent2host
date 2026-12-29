@@ -19,6 +19,11 @@ func TestNameConflictRefusesCheckAndRun(t *testing.T) {
 		"claude-code":     {"agent": ".claude/agents/other.md", "skill": ".claude/skills/plain-skill/SKILL.md"},
 		"kiro":            {"agent": ".kiro/agents/other.json", "skill": ".kiro/skills/plain-skill/SKILL.md"},
 		"antigravity-cli": {"plugin skill": ".agents/plugins/kit/skills/plain-skill/SKILL.md"},
+		"grok": {
+			"skill":        ".grok/skills/other/SKILL.md",
+			"shared skill": ".agents/skills/plain-skill/SKILL.md",
+			"command":      ".grok/commands/plain-skill.md",
+		},
 	} {
 		home, stub := registerLaunchRun(t)
 		restore := cli.SetCheckHostsForTest(committed.New(
@@ -41,6 +46,14 @@ func TestNameConflictRefusesCheckAndRun(t *testing.T) {
 			}
 			// In its Claude Code session, the Agent has a name of its own.
 			body := "---\nname: a2h-plain-agent\n---\nx\n"
+			if host == "grok" {
+				// Grok uses the name in the header first, then the folder or
+				// command name when the file has no header.
+				body = "x\n"
+				if kind == "skill" {
+					body = "---\nname: plain-skill\ndescription: Project Skill\n---\nx\n"
+				}
+			}
 			if strings.HasSuffix(rel, ".json") {
 				body = `{"name":"plain-agent"}`
 			}
@@ -73,9 +86,15 @@ func TestNameConflictRefusesCheckAndRun(t *testing.T) {
 			}
 			assertNoRunDirs(t, home)
 		}
-		if code, _, text := call(t.TempDir(), "run"); code != 0 {
+		args := []string{"run"}
+		if host == "grok" {
+			args = []string{"--trust-grok-project", "run"}
+		}
+		reset := cli.SetStdinTTYForTest(true)
+		if code, _, text := call(t.TempDir(), args...); code != 0 {
 			t.Errorf("%s without a conflict: exit %d: %s", host, code, text)
 		}
+		reset()
 		restore()
 	}
 }

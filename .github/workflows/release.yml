@@ -65,7 +65,7 @@ jobs:
               "\n".join(
                   [
                       "class A2h < Formula",
-                      '  desc "Register an Agent System and run a Named Agent on Claude Code, Kiro, Codex, or Antigravity CLI"',
+                      '  desc "Run agents on Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI"',
                       '  homepage "https://github.com/agent2host/agent2host"',
                       f'  version "{version}"',
                       '  license "Apache-2.0"',
@@ -118,7 +118,7 @@ jobs:
           gh release create "$TAG" \
             --title "$TAG" \
             --prerelease \
-            --notes "Public alpha ${TAG}. Installs only the Agent2Host binary. Does not install Claude Code, Kiro, Codex, or Antigravity CLI. Not a stable v0.1.0." \
+            --notes "Public alpha ${TAG}. Installs only the Agent2Host binary. Does not install Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI. Not a stable v0.1.0." \
             dist/a2h-${TAG}-darwin-arm64.tar.gz \
             dist/a2h-${TAG}-darwin-amd64.tar.gz \
             dist/a2h-${TAG}-linux-amd64.tar.gz \

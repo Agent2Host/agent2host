@@ -19,6 +19,7 @@ func TestCommittedAuthTopologies(t *testing.T) {
 		{adapter.HostCodex, adapter.AuthTopologyExternal, 0, ""},
 		{adapter.HostKiro, adapter.AuthTopologyExternal, 0, ""},
 		{adapter.HostAntigravityCLI, adapter.AuthTopologyExternal, 0, ""},
+		{adapter.HostGrok, adapter.AuthTopologyExternal, 0, ""},
 	}
 	for _, tc := range cases {
 		a, err := reg.Select(tc.host)

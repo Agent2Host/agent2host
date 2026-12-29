@@ -25,7 +25,9 @@ var (
 		"code", "delegate", "execute_bash", "fs_read", "fs_write", "glob", "goal", "grep", "introspect", "knowledge", "read",
 		"report_issue", "session", "shell", "subagent", "thinking", "todo_list", "use_aws", "use_subagent", "web_fetch", "web_search", "write",
 	}
-	// Antigravity CLI checks the tool's name together with the server's.
+	// Grok Build 2.0.25 uses server__tool as its catalog key.
+	grokServerName      = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*$`)
+	grokToolName        = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 	antigravityToolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
@@ -115,6 +117,18 @@ func hostToolName(hostID, serverID, tool string) (seen, why string) {
 			why = "the name is too long for Kiro"
 		case strings.ContainsAny(tool, "*?"):
 			why = "Kiro reads * and ? in a name as a pattern for other tools"
+		}
+	case HostGrok:
+		key := serverID + "__" + tool
+		switch {
+		case !grokServerName.MatchString(serverID):
+			why = "Grok tool servers must start with a letter or _ and use only ASCII letters, digits, _ and -"
+		case !grokToolName.MatchString(tool):
+			why = "Grok tool names must contain only ASCII letters, digits, _ and -"
+		case strings.Count(key, "__") != 1 || strings.Contains(key, "___"):
+			why = "Grok needs exactly one unambiguous __ separator between server and tool"
+		case len(key) > 256:
+			why = "Grok accepts at most 256 characters in the combined server__tool name"
 		}
 	case HostAntigravityCLI:
 		if !antigravityToolName.MatchString("mcp_" + serverID + "_" + tool) {

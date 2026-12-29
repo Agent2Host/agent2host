@@ -151,6 +151,12 @@ type LaunchPlan struct {
 	// AskEveryCommand tells the last check before launch that nobody but the
 	// user may approve a command.
 	AskEveryCommand bool `json:"ask_every_command,omitempty"`
+	// ReadOnly repeats the Grok sandbox path check immediately before launch.
+	ReadOnly bool `json:"read_only,omitempty"`
+	// Bind both the selected working directory and Grok's wider trust
+	// scope to this run. Both are empty until the separate trust prompt.
+	GrokProject   string `json:"grok_project,omitempty"`
+	GrokTrustRoot string `json:"grok_trust_root,omitempty"`
 	// TurnedOff tells the same check what the session already turns off.
 	TurnedOff []string `json:"turned_off,omitempty"`
 }

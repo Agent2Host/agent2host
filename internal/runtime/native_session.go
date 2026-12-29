@@ -44,11 +44,18 @@ func projectedSkillIDs(plan adapter.NativeProjectionPlan) []string {
 
 var errNoSessionHome = errors.New("runtime: Codex session home requires a run-private directory")
 
-// prepareNativeSession sets up the per-run home that Kiro and Codex load
+// prepareNativeSession sets up the per-run home that Kiro, Codex and Grok load
 // session files from. It lives in the run directory, so concurrent sessions
 // stay apart and nothing is written to the user's own Host home.
 func prepareNativeSession(p Prepared) error {
 	switch p.HostID {
+	case adapter.HostGrok:
+		// Grok unpacks its own runtime under HOME/.grok even when GROK_HOME
+		// points elsewhere. Never copy the user's login or install directory.
+		if !filepath.IsAbs(p.Private) || !filepath.IsAbs(p.UserHome) {
+			return errors.New("runtime: Grok needs an absolute HOME and a private session directory")
+		}
+		return os.Mkdir(filepath.Join(p.Private, adapter.GrokUserHomeRel), runtimeDirMode)
 	case adapter.HostKiro:
 		return prepareKiroSessionHome(p)
 	case adapter.HostCodex:

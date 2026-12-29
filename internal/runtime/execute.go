@@ -119,6 +119,11 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 	if err := expandWorkspaceInFiles(p, plans.Projection); err != nil {
 		return out.fail(ClassPreLaunch, "delivery", err)
 	}
+	if p.HostID == adapter.HostGrok {
+		if err := adapter.CheckGrokSecretNames(plans.Launch.Secrets); err != nil {
+			return out.fail(ClassPreLaunch, "secrets", err)
+		}
+	}
 	sec, err := resolveSecrets(plans.Launch.Secrets, opts.Getenv)
 	if err != nil {
 		return out.fail(ClassPreLaunch, "secrets", err)
@@ -221,6 +226,12 @@ func recheckSession(p Prepared, plans adapter.Plans, cmd *exec.Cmd, hostVersion 
 		HostID: p.HostID, HostVersion: hostVersion, Executable: cmd.Path, WorkRoot: p.WorkingDir, UserHome: p.UserHome,
 		AgentID: p.AgentID, SkillIDs: p.SkillIDs, AskEveryCommand: plans.Launch.AskEveryCommand,
 		Subagents: adapter.AntigravityOffersSubagents(plans.Projection),
+	}
+	if p.HostID == adapter.HostGrok {
+		in.ReadOnly = plans.Launch.ReadOnly
+		if err := adapter.VerifyGrokTrust(plans.Launch, p.WorkingDir); err != nil {
+			return err
+		}
 	}
 	err := adapter.CheckSession(in)
 	if err == nil {

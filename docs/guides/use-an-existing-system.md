@@ -1,6 +1,6 @@
 # Use an existing Agent System
 
-Use this guide when you already maintain an Agent System folder and want to run one of its named agents in Claude Code, Kiro, Codex, or Antigravity CLI.
+Use this guide when you already maintain an Agent System folder and want to run one of its named agents in Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI.
 
 ## 1. Register the folder
 

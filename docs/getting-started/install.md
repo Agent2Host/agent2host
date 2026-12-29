@@ -1,18 +1,16 @@
 # Install Agent2Host
 
-Homebrew is the recommended install. A release archive is the fallback. Both install only the Agent2Host binary. They do not install Claude Code, Kiro, Codex, or Antigravity CLI.
+Homebrew is the recommended install. A release archive is the fallback. Both install only the Agent2Host binary. They do not install Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI.
 
 This is a public alpha, not a stable 1.0. `a2h version` prints the exact build you have.
 
 ## Before you install
 
-You need:
-
-- **macOS or Linux** on `arm64` or `amd64`;
-- **a terminal** and permission to place `a2h` on your `PATH`;
-- **one native host installed and signed in**: Claude Code (`claude`), Kiro (`kiro-cli`), Codex (`codex`), or Antigravity CLI (`agy`);
-- **Git** only if you want to clone the official examples or build from source;
-- **Go 1.22 or newer** only if you choose a source build.
+- Use **macOS or Linux** on `arm64` or `amd64`.
+- Open **a terminal** with permission to place `a2h` on your `PATH`.
+- **Install and sign in to one native host**. Choose Claude Code (`claude`), Kiro (`kiro-cli`), Codex (`codex`), Antigravity CLI (`agy`), or Grok Build CLI (`grok`).
+- Install **Git** if you want to clone the official examples or build from source.
+- Install **Go 1.22 or newer** if you choose a source build.
 
 Check the host you plan to use before installing Agent2Host:
 
@@ -24,9 +22,13 @@ kiro-cli --version
 codex --version
 # or
 agy --version
+# or
+grok --version
 ```
 
 Agent2Host launches the host you already use. It does not install that host, choose its model, or complete its sign-in flow.
+
+For [Grok Build CLI](https://grok.com/product/build), install the CLI, confirm that `grok --version` works and run `grok` to sign in. Agent2Host looks up the executable named `grok` on `PATH`. A desktop installation or a command named `agent` alone is insufficient. Check that `a2h help` lists `grok` before trying the [Grok example](../reference/hosts-and-limits.md#grok-build-cli).
 
 ## Install with Homebrew
 
@@ -104,7 +106,9 @@ sudo apt-get install bubblewrap socat
 
 Agent2Host always asks Claude Code for that sandbox. Official docs say Claude Code then refuses to start when the sandbox is unavailable. `a2h check` does not look for these packages. If Ubuntu blocks `bubblewrap`, see [Claude Code's sandbox troubleshooting](https://code.claude.com/docs/en/sandbox-troubleshooting).
 
-Real sessions with the four hosts have been tested on macOS only. On Linux, Agent2Host itself is tested, with stand-ins for the hosts. See [Hosts and limits](../reference/hosts-and-limits.md).
+Grok Build CLI also needs `bubblewrap` on Linux for the sandbox profiles Agent2Host selects. Install it with `sudo apt-get install bubblewrap` on Debian or Ubuntu. Grok can refuse to start if the kernel or the machine's policy prevents the sandbox from taking effect.
+
+Testing with real hosts has been limited to macOS. On Linux, Agent2Host itself is tested, with stand-ins for the hosts. See [Hosts and limits](../reference/hosts-and-limits.md).
 
 ## Verify the download
 

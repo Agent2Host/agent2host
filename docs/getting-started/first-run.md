@@ -7,7 +7,7 @@ This tutorial gives you one complete path from an installed `a2h` binary to a na
 You need:
 
 - `a2h` installed and available on your `PATH`; see [Install Agent2Host](install.md).
-- One supported host installed and signed in. This tutorial uses Claude Code; replace `claude-code` with `kiro`, `codex`, or `antigravity-cli` if that is the host you installed.
+- One supported host installed and signed in. This tutorial uses Claude Code. For a different host, replace `claude-code` with `kiro`, `codex`, `antigravity-cli`, or `grok`.
 - Git, because release archives do not include the official example Systems yet.
 
 ## 1. Get the official example Systems
@@ -41,7 +41,7 @@ a2h check dev-studio/release-notes \
   --project /absolute/path/to/a/project
 ```
 
-`check` does not start the host or create files. It tells you one of three things:
+`check` inspects the host without opening a session. It tells you one of three things:
 
 | Result | Meaning |
 | --- | --- |
@@ -65,6 +65,8 @@ Claude Code can ask up to two questions before that. In both, the answer it sugg
 
 1. Whether you trust the project folder, if that folder is new to Claude Code.
 2. Whether to add a new directory, `~/.a2h/runs/<run-id>/workspace`. This is Agent2Host's temporary folder for this session, with the Agent's instructions and Skills. Choose *Yes, add it* to go on. The question comes back in every session.
+
+With [Grok Build CLI](../reference/hosts-and-limits.md#grok-build-cli), choose a project outside the system's temporary directories for this read-only Agent. Agent2Host asks separately whether to trust the project for this session. Review the project and trust paths before typing `y`. Trust can cover the whole Git repository, including the main checkout of a linked worktree. It can activate instructions and Skills supplied by the project. Press Enter to cancel.
 
 When you leave the host session, Agent2Host removes its temporary run workspace. Your project files remain in the project directory you chose.
 

@@ -82,7 +82,10 @@ func expandWorkspaceInFiles(p Prepared, plan adapter.NativeProjectionPlan) error
 // files with no tokens, embedded copies and all whitespace around user text.
 func verifyExpandedDelivery(p Prepared, plan adapter.NativeProjectionPlan, args []string) error {
 	for _, f := range plan.Files {
-		if len(f.Verbatim) == 0 {
+		// Grok also reads controls from the projection. Check their rendered
+		// bytes even though they contain no verbatim source intervals.
+		native := plan.HostID == adapter.HostGrok && strings.HasPrefix(f.RelPath, adapter.GrokHomeRel+"/")
+		if !native && len(f.Verbatim) == 0 {
 			continue
 		}
 		want, err := expandedFile(p, f)

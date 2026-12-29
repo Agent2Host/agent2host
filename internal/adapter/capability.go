@@ -40,6 +40,9 @@ func DiscoverCapabilities(hostID, exe, version string, help HelpFunc) Capability
 	if isTestHostVersion(version) {
 		return assumedCapabilities(hostID)
 	}
+	if help == nil && hostID == HostGrok {
+		help = grokHelp
+	}
 	if help == nil {
 		help = defaultHelp
 	}
@@ -122,6 +125,8 @@ func requiredFlags(hostID string) []string {
 		return []string{"--ask-for-approval", "--add-dir"}
 	case HostKiro:
 		return []string{"--agent"}
+	case HostGrok:
+		return []string{"--sandbox", "--permission-mode", "--no-memory", "--trust", "--no-leader", "--no-subagents", "--disallowed-tools", "--disable-web-search"}
 	case HostAntigravityCLI:
 		return []string{"--agent", "--settings", "--add-dir", "--sandbox", "--mode", "--no-server"}
 	default:

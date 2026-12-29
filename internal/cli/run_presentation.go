@@ -21,6 +21,8 @@ func hostDisplayName(hostID string) string {
 		return "Codex"
 	case adapter.HostAntigravityCLI:
 		return "Antigravity CLI"
+	case adapter.HostGrok:
+		return "Grok Build CLI"
 	default:
 		return hostID
 	}
@@ -35,7 +37,7 @@ func printRunReadNotice(w io.Writer, requireStrict bool, hostID string, report c
 
 func renderRunAuthorizationFailure(stdout, stderr io.Writer, report compatibility.Report, err error, verbose bool) {
 	switch {
-	case errors.Is(err, ErrWarningsNotAccepted):
+	case errors.Is(err, ErrWarningsNotAccepted), errors.Is(err, errGrokTrustDeclined):
 		if stdinIsTTY() {
 			fmt.Fprintln(stdout, "Canceled. No session was started.")
 		} else {
@@ -68,6 +70,9 @@ func renderRunOutcome(stdout, stderr io.Writer, report compatibility.Report, out
 	case out.Class == runtime.ClassHostProcess:
 		if out.Interrupted || out.ExitCode == 0 {
 			fmt.Fprintln(stdout, "Session ended.")
+			if report.Host.ID == adapter.HostGrok {
+				fmt.Fprintln(stdout, "Grok cannot resume this temporary session. Use a2h run to start a new one.")
+			}
 		} else {
 			fmt.Fprintln(stderr, "Session ended unexpectedly. Run again with --verbose if you need details.")
 		}

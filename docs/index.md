@@ -5,7 +5,7 @@ hide:
 
 # Define once. Run natively.
 
-<p class="a2h-lead">Agent2Host lets you define one complete Agent System, register an exact local snapshot, and run one named Agent in Claude Code, Kiro, Codex, or Antigravity CLI.</p>
+<p class="a2h-lead">Agent2Host lets you define one complete Agent System, register an exact local snapshot, and run one named Agent in Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI.</p>
 
 [Install Agent2Host](getting-started/install.md){ .md-button .md-button--primary }
 [Run your first Agent](getting-started/first-run.md){ .md-button }
@@ -21,7 +21,7 @@ Agent System folder
 Local Agent Space (~/.a2h)
         │  check one Agent against one host
         ▼
-Claude Code / Kiro / Codex opens in the correct work root
+The selected host opens in the declared work root
 ```
 
 The host still owns the conversation and model session. Agent2Host does not replace it with another chat interface.
@@ -74,6 +74,7 @@ You need:
 | Kiro | `kiro` | `kiro-cli` |
 | Codex | `codex` | `codex` |
 | Antigravity CLI | `antigravity-cli` | `agy` |
+| Grok Build CLI | `grok` | `grok` |
 
 Agent2Host does not install, authenticate, or update these hosts. See the full [installation prerequisites](getting-started/install.md#before-you-install).
 

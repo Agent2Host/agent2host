@@ -351,6 +351,57 @@ func TestCLIRunKiroEngineFollowsTheInput(t *testing.T) {
 	}
 }
 
+func TestCLIRunGrokOpensInteractiveSession(t *testing.T) {
+	home, _ := registerLaunchRun(t)
+	stub := filepath.Join(t.TempDir(), "grok")
+	// Verify what reaches the executable, including the session copies.
+	script := `set -eu
+test -f "$GROK_HOME/skills/plain-skill/SKILL.md" || { echo 'missing session Skill' >&2; exit 1; }
+grep -Fq 'Launch fixture SOP.' "$GROK_HOME/rules/a2h.md"
+test -d "$HOME" || { echo 'missing session HOME' >&2; exit 1; }
+trusted=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --trust) trusted=$((trusted + 1)) ;;
+    --system-prompt-file|--always-approve|--yolo|-p|--single) echo "unexpected flag $1" >&2; exit 1 ;;
+  esac
+  shift
+done
+test "$trusted" = 1
+echo host-ok`
+	if err := os.WriteFile(stub, []byte(stubHostScript(script)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	restore := cli.SetCheckHostsForTest(committed.New(
+		func(string) (string, error) { return stub, nil },
+		func(string) (string, error) { return "2.0.25-test", nil },
+	))
+	defer restore()
+	project := t.TempDir()
+	args := []string{"a2h", "--home", home, "--project", project, "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "grok", "--trust-grok-project"}
+	var out, errb bytes.Buffer
+	reset := cli.SetStdinTTYForTest(false)
+	code := cli.Main(append(args, "--json"), &out, &errb)
+	reset()
+	if code != cli.ExitRefused || !json.Valid(out.Bytes()) || !strings.Contains(errb.String(), "interactive terminal") {
+		t.Fatalf("non-TTY: exit %d: stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+	assertNoRunDirs(t, home)
+	out.Reset()
+	errb.Reset()
+	reset = cli.SetStdinTTYForTest(true)
+	defer reset()
+	code = cli.Main(args, &out, &errb)
+	if code != cli.ExitOK || !strings.Contains(out.String(), "Starting plain-agent in Grok Build CLI…") ||
+		!strings.Contains(out.String(), "host-ok") || !strings.Contains(out.String(), "cannot resume this temporary session") {
+		t.Fatalf("exit %d: stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+	if !strings.Contains(errb.String(), project) || strings.Contains(errb.String(), "Trust this project in Grok") {
+		t.Fatalf("explicit trust should show scope without asking again: %s", errb.String())
+	}
+	assertNoRunDirs(t, home)
+}
+
 func TestCLIRunExplainsClaudeStartQuestion(t *testing.T) {
 	home, stub := registerLaunchRun(t)
 	restore := cli.SetCheckHostsForTest(committed.New(

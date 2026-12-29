@@ -45,6 +45,7 @@ func exitSpaceOrRegistry(err error) int {
 func exitAuthorize(err error) int {
 	if errors.Is(err, ErrExecuteRefused) ||
 		errors.Is(err, ErrWarningsNotAccepted) ||
+		errors.Is(err, errGrokTrustDeclined) ||
 		errors.Is(err, ErrAcceptanceMismatch) {
 		return ExitRefused
 	}

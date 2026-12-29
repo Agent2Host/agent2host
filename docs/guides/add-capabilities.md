@@ -278,6 +278,8 @@ Declare it on the Agent:
 
 Codex does not turn on session hooks by itself. After Codex starts, open `/hooks` and trust them; until then they do not run. This is needed in every session. Trust them before you send your first message, because Codex runs a `session_start` hook with that message. `check` and `run` say so, and `run` asks you to confirm first. Agent2Host does not write the user's `~/.codex` trust state and does not pass `--dangerously-bypass-hook-trust`.
 
+For [Grok Build CLI](../reference/hosts-and-limits.md#grok-build-cli), Agent2Host asks for folder trust before starting the session. This enables the Agent's hooks and can activate project instructions and Skills. Review the project before granting trust. Grok documents exit code `2` as a denial for `PreToolUse`, which receives the Agent's `before_tool_call` hooks.
+
 To block a tool from a `before_tool_call` hook, exit with code `2`. This works on Claude Code, Kiro, Codex, and Antigravity CLI. Antigravity CLI itself ignores exit codes and expects deny JSON, so Agent2Host translates exit `2` into that answer; a hook that prints `{"decision":"deny"}` and exits `0` also works there. Do not rely on any other failure to block a tool: with another exit code, a timeout, or invalid output, the tool call can go ahead.
 
 A hook cannot grant extra access. If the Agent's permissions or approval rules require a confirmation, the host still asks even when the hook answers "allow".
@@ -316,7 +318,7 @@ export REPO_TOOLS_TOKEN='your-local-value'
 
 The System stores `REPO_TOOLS_TOKEN`, not its value. Put an `environment` array directly on the Agent for a host-session variable, or on a hook when only that hook needs it.
 
-No host gives hooks a private environment. On Claude Code, Kiro, and Antigravity CLI, a value bound to a hook is placed on the host process environment, and other tools in that session may be able to read it. Without `--json`, `check` and `run` print a notice when this happens.
+No host gives hooks a private environment. On Claude Code, Kiro, Antigravity CLI, and Grok Build CLI, a value bound to a hook is placed on the host process environment, and other tools in that session may be able to read it. Without `--json`, `check` and `run` print a notice when this happens.
 
 On Kiro, Agent2Host writes `${REPO_TOOLS_TOKEN}` in the host config and puts the value on the Kiro process environment, as Kiro documents. That keeps the value out of the config file. It does not hide the value from the rest of that session.
 

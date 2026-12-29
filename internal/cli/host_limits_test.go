@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -43,6 +44,7 @@ func TestHostLimitNotices(t *testing.T) {
 		{adapter.HostAntigravityCLI, "mapped", run("never", "deny", "working_directory"), nil},
 		{adapter.HostClaudeCode, "mapped", run("never", "deny"), nil},
 		{adapter.HostCodex, "mapped", run("never", "deny"), nil},
+		{adapter.HostGrok, "mapped", run("on_boundary", "allow", "working_directory"), nil},
 		{adapter.HostKiro, "unsupported", noRead("never"), []string{both}},
 		{adapter.HostKiro, "unsupported", noRead("on_boundary"), nil},
 		{adapter.HostAntigravityCLI, "mapped", noRead("never"), []string{blocked}},
@@ -94,5 +96,44 @@ func TestHostSpecificNotices(t *testing.T) {
 	printHostLimitNotices(&b, adapter.HostAntigravityCLI, &space.ResolvedAgentRun{}, report)
 	if strings.Contains(b.String(), "tools and hooks") {
 		t.Errorf("an Agent without tools and hooks needs no such notice: %q", b.String())
+	}
+	b.Reset()
+	printHostLimitNotices(&b, adapter.HostGrok, run, report)
+	if !strings.Contains(b.String(), "Grok requires folder trust") {
+		t.Errorf("missing folder trust notice: %q", b.String())
+	}
+	if got := strings.Contains(b.String(), "ignore proxy settings"); got != (runtime.GOOS == "darwin") {
+		t.Errorf("macOS network notice on %s: %q", runtime.GOOS, b.String())
+	}
+	b.Reset()
+	report.Capabilities.Hooks.Items[0].Disposition = "omit"
+	printHostLimitNotices(&b, adapter.HostGrok, run, report)
+	if strings.Contains(b.String(), "folder trust") {
+		t.Errorf("unexpected notice for omitted hook: %q", b.String())
+	}
+	b.Reset()
+	run.MCPServers = map[string]space.ResolvedMCP{"kit": {Tools: []space.ResolvedTool{{Name: "check"}}}}
+	printHostLimitNotices(&b, adapter.HostGrok, run, report)
+	if !strings.Contains(b.String(), "folder trust") {
+		t.Errorf("missing notice for MCP guard: %q", b.String())
+	}
+}
+
+func TestGrokRefusalExplainsUnsatisfiedRequirements(t *testing.T) {
+	always := "always"
+	run := &space.ResolvedAgentRun{
+		Permissions: &decode.Permissions{Filesystem: &decode.FilesystemPermissions{Read: &[]string{}}},
+		Approvals:   &decode.Approvals{ShellExecute: &always},
+	}
+	report := compatibility.Report{Decision: "refused"}
+	report.Security.Permissions.ReasonCode = "permission_overgrant"
+	report.Security.Approvals.ReasonCode = "approval_weaker"
+	var b strings.Builder
+	printHostLimitNotices(&b, adapter.HostGrok, run, report)
+	if !strings.Contains(b.String(), "forbids reading project files") || !strings.Contains(b.String(), "every shell command") {
+		t.Errorf("missing Grok refusal reason: %q", b.String())
+	}
+	if strings.Contains(b.String(), "proxy settings") {
+		t.Errorf("refused session must not ask for acceptance: %q", b.String())
 	}
 }

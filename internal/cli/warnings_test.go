@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,6 +117,113 @@ func TestAuthorizeExecuteCodexAllowedBaseline(t *testing.T) {
 	})
 	if err != nil || auth == nil || report.Decision == "refused" {
 		t.Fatalf("codex baseline should authorize, auth=%+v err=%v decision=%s", auth, err, report.Decision)
+	}
+}
+
+func initGrokTestRepo(t *testing.T, root string) {
+	t.Helper()
+	for _, name := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(root, ".git", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGrokProjectTrustNeedsSeparateConfirmation(t *testing.T) {
+	reg, run := authorizeFixture(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "package")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGrokTestRepo(t, root)
+	for _, tt := range []struct {
+		name           string
+		acceptWarnings bool
+		input          string
+		allow          bool
+	}{
+		{"warning flag only", true, "", false},
+		{"default no", true, "\n", false},
+		{"declined", true, "n\n", false},
+		{"warning answer only", false, "yes\n", false},
+		{"trust accepted", true, "Y\n", true},
+		{"both accepted", false, "y\nyes\n", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var prompts bytes.Buffer
+			auth, _, err := cli.AuthorizeExecute(cli.AuthorizeOpts{
+				Registry: reg, Host: adapter.HostGrok, Run: run,
+				Pctx:              adapter.ProjectionContext{SessionWorkRoot: project},
+				Agent2HostVersion: "0.0.0-dev", AcceptWarnings: tt.acceptWarnings,
+				TTY: true, Stdin: strings.NewReader(tt.input), Stderr: &prompts,
+			})
+			for _, want := range []string{fmt.Sprintf("%q", project), fmt.Sprintf("%q", root), "main checkout", "Trust this project in Grok for this session? [y/N]"} {
+				if !strings.Contains(prompts.String(), want) {
+					t.Fatalf("missing %q: %s, err=%v", want, prompts.String(), err)
+				}
+			}
+			if !tt.allow {
+				if auth != nil || err == nil {
+					t.Fatalf("without trust: authorized=%v err=%v", auth != nil, err)
+				}
+				return
+			}
+			if err != nil || auth == nil || auth.Plans.Launch.GrokTrustRoot != root {
+				t.Fatalf("with trust: authorized=%v err=%v", auth != nil, err)
+			}
+			if digest, err := adapter.DigestPlans(auth.Plans); err != nil || digest != auth.PlansDigest {
+				t.Fatalf("approval was not bound to the trusted plans: %v", err)
+			}
+		})
+	}
+}
+
+type grokTrustAnswer func()
+
+func (beforeAnswer grokTrustAnswer) Read(p []byte) (int, error) {
+	beforeAnswer()
+	return copy(p, "y\n"), nil
+}
+
+func TestGrokTrustScopeChangedDuringPrompt(t *testing.T) {
+	reg, run := authorizeFixture(t)
+	root := t.TempDir()
+	project := filepath.Join(root, "package")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	auth, report, err := cli.AuthorizeExecute(cli.AuthorizeOpts{
+		Registry: reg, Host: adapter.HostGrok, Run: run,
+		Pctx:              adapter.ProjectionContext{SessionWorkRoot: project},
+		Agent2HostVersion: "0.0.0-dev", AcceptWarnings: true, TTY: true, Stderr: ioDiscard{},
+		Stdin: grokTrustAnswer(func() {
+			initGrokTestRepo(t, root)
+		}),
+	})
+	if auth != nil || report.Decision != "refused" || !errors.Is(err, cli.ErrExecuteRefused) || !strings.Contains(err.Error(), "scope changed") {
+		t.Fatalf("authorized=%v err=%v decision=%s", auth != nil, err, report.Decision)
+	}
+}
+
+func TestCLITrustGrokProjectFlagScope(t *testing.T) {
+	for _, args := range [][]string{
+		{"run", "s/a", "--host", "codex"},
+		{"check", "s/a", "--host", "grok"},
+		{"clean", "--host-state", "--host", "grok"},
+		{"list"},
+	} {
+		var out, errb bytes.Buffer
+		code := cli.Main(append([]string{"a2h", "--trust-grok-project"}, args...), &out, &errb)
+		if code != cli.ExitUsage || out.Len() != 0 || !strings.Contains(errb.String(), "--trust-grok-project is only valid with run --host grok") {
+			t.Errorf("%v: code=%d stdout=%q stderr=%q", args, code, out.String(), errb.String())
+		}
 	}
 }
 

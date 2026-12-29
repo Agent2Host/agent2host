@@ -6,12 +6,13 @@ const (
 	HostKiro           = "kiro"
 	HostCodex          = "codex"
 	HostAntigravityCLI = "antigravity-cli"
+	HostGrok           = "grok"
 )
 
 // SupportedHost reports whether id is a committed Host.
 func SupportedHost(id string) bool {
 	switch id {
-	case HostClaudeCode, HostKiro, HostCodex, HostAntigravityCLI:
+	case HostClaudeCode, HostKiro, HostCodex, HostAntigravityCLI, HostGrok:
 		return true
 	default:
 		return false
