@@ -97,6 +97,9 @@ func EvaluatePipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun,
 	if err == nil {
 		ev.TurnedOff, notices, ev.Risks.ApprovalHooks, err = sessionSwitches(in)
 	}
+	if err == nil && in.HostID == HostCodex {
+		ev.Risks.CodexRules, err = codexRules(in, "/etc/codex")
+	}
 	if errors.Is(err, ErrSessionConflict) {
 		ev.Report.Decision = "refused"
 		ev.RefuseReason = SafeRefuseReason(err)

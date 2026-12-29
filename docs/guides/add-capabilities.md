@@ -282,7 +282,7 @@ For [Grok Build CLI](../reference/hosts-and-limits.md#grok-build-cli), Agent2Hos
 
 To block a tool from a `before_tool_call` hook, exit with code `2`. This works on Claude Code, Kiro, Codex, and Antigravity CLI. Antigravity CLI itself ignores exit codes and expects deny JSON, so Agent2Host translates exit `2` into that answer; a hook that prints `{"decision":"deny"}` and exits `0` also works there. Do not rely on any other failure to block a tool: with another exit code, a timeout, or invalid output, the tool call can go ahead.
 
-A hook cannot grant extra access. If the Agent's permissions or approval rules require a confirmation, the host still asks even when the hook answers "allow".
+An Agent's `before_tool_call` hook cannot grant extra access. The host still applies its own approval policy. [Host approval hooks and saved Codex rules](permissions-and-safety.md#shell-approvals) can allow actions without a prompt.
 
 The hook receives the host's own JSON on standard input, so field names differ between hosts. Match only the tool input, not the whole payload: Antigravity CLI also sends the user's latest message.
 

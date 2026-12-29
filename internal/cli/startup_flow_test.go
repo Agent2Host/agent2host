@@ -206,3 +206,41 @@ func TestStartupApprovalHookCannotSkipConfirmation(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexPersonalAndProjectRules(t *testing.T) {
+	o := startupFixture(t, adapter.HostCodex, "codex-cli 0.180.0")
+	for _, tc := range []struct {
+		root, origin, input string
+		confirm, start      bool
+	}{
+		{o.Pctx.UserHome, "Your saved Codex rules", "n", false, true},
+		{o.Pctx.SessionWorkRoot, "Project and user rules", "n", true, false},
+		{o.Pctx.SessionWorkRoot, "Project and user rules", "y", true, true},
+	} {
+		dir := filepath.Join(tc.root, ".codex", "rules")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "demo.rules"), []byte(`prefix_rule(pattern=["PRIVATE_TEST"])`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		input := strings.NewReader(tc.input + "\n")
+		o.Stdin, o.Stderr = input, &b
+		auth, r, err := cli.AuthorizeExecute(o)
+		msg := b.String()
+		if !strings.Contains(msg, tc.origin) || strings.Count(msg, "outside the sandbox without asking") != 1 || strings.Contains(msg, "PRIVATE_TEST") ||
+			strings.Count(msg, "[y/N]") > 1 || strings.Contains(msg, "[y/N]") != tc.confirm || !tc.confirm && int64(input.Len()) != input.Size() {
+			t.Fatalf("unexpected rule notice or prompt: %q", msg)
+		}
+		if !tc.start {
+			if auth != nil || !errors.Is(err, cli.ErrWarningsNotAccepted) {
+				t.Fatalf("started after decline: %v", err)
+			}
+			continue
+		}
+		if err != nil || auth == nil || auth.ValidFor(r, auth.Plans) != nil || auth.Plans.Launch.Risks.CodexRules.Fingerprint == "" {
+			t.Fatalf("missing rule binding: %v, %q", err, msg)
+		}
+	}
+}

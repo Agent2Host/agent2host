@@ -176,6 +176,8 @@ Older systems still on `v1alpha1` with no `work_root` are treated as `invocation
 
 In a terminal, `run` groups risks into one question. Review it if commands can change files outside the requested limits, tools could share credentials, or a hook might approve actions for you. A different way of loading the role or more frequent command approvals alone need no extra question on a tested version. A missing required safeguard blocks startup. See the [CLI reference](docs/reference/cli.md#run) for scripts and JSON output.
 
+Codex can remember commands you previously allowed. Matching commands may run outside its sandbox without asking. Personal rules alone get a reminder. Review any [project or system rules](docs/guides/permissions-and-safety.md#shell-approvals) before confirming.
+
 Agent2Host does not guarantee that every supported host can strictly limit what the agent may read. An ordinary `run` may allow reads outside the work root. If you need that guarantee, pass `--require-strict-read`. If Agent2Host cannot prove the limit holds, it refuses to start.
 
 ## Commands

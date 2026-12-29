@@ -2,13 +2,37 @@ package runtime
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/agent2host/agent2host/internal/adapter"
 )
+
+func TestCodexRuleAddedDuringLastToolCheck(t *testing.T) {
+	p := Prepared{HostID: adapter.HostCodex, UserHome: t.TempDir(), WorkingDir: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(p.WorkingDir, ".codex", "rules"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(t.TempDir(), "codex")
+	const list = `#!/bin/sh
+set -eu
+printf '%s\n' 'prefix_rule(pattern=["TEST_ONLY"])' > .codex/rules/new.rules
+printf '[]\n'
+`
+	if err := os.WriteFile(stub, []byte(list), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(stub, "-c", "features.apps=false")
+	cmd.Dir, cmd.Env = p.WorkingDir, []string{"HOME=" + p.UserHome}
+	err := recheckSession(p, adapter.Plans{}, cmd, "codex-cli 0.180.0")
+	if !errors.Is(err, adapter.ErrSessionConflict) || !strings.Contains(err.Error(), "approval settings changed") {
+		t.Fatalf("missed a rule added during tool inspection: %v", err)
+	}
+}
 
 func TestExecuteClaudeDoesNotPassCodexAuth(t *testing.T) {
 	home, userHome := t.TempDir(), t.TempDir()

@@ -49,8 +49,8 @@ func confirmSession(r compatibility.Report, risks adapter.SessionRisks, acceptFl
 	case "refused":
 		return WarningAcceptance{}, ErrExecuteRefused
 	case "allowed":
-		if !risks.Any() {
-			return acceptanceOf(r), nil
+		if !risks.RequiresConfirmation() {
+			return acceptanceOf(r, risks), nil
 		}
 	case "allowed_with_warnings":
 	default:
@@ -73,13 +73,12 @@ func confirmSession(r compatibility.Report, risks adapter.SessionRisks, acceptFl
 			return WarningAcceptance{}, err
 		}
 	}
-	acc := acceptanceOf(r)
-	acc.risks = risks
-	return acc, nil
+	return acceptanceOf(r, risks), nil
 }
 
-func acceptanceOf(r compatibility.Report) WarningAcceptance {
+func acceptanceOf(r compatibility.Report, risks adapter.SessionRisks) WarningAcceptance {
 	return WarningAcceptance{
+		risks:      risks,
 		Binding:    compatibility.BindingOf(r),
 		Decision:   r.Decision,
 		WarningSet: compatibility.WarningSet(r),

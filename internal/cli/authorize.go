@@ -82,7 +82,7 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 	// for a prompt. Scripts, JSON and Grok project trust have separate rules.
 	var acc WarningAcceptance
 	if !opts.JSON && opts.TTY && opts.Stderr != nil && review.routine {
-		acc = acceptanceOf(ev.Report)
+		acc = acceptanceOf(ev.Report, ev.Risks)
 	} else {
 		acc, err = confirmSession(ev.Report, ev.Risks, opts.AcceptWarnings, opts.TTY, opts.Stdin, opts.Stderr)
 		if err != nil {
@@ -174,7 +174,7 @@ func MintAuthorization(r compatibility.Report, plans adapter.Plans, acc WarningA
 		HostID:           hostID,
 		Plans:            plans,
 		PlansDigest:      digest,
-		AcceptedWarnings: r.Decision == "allowed_with_warnings" || acc.risks.Any(),
+		AcceptedWarnings: r.Decision == "allowed_with_warnings" || acc.risks.RequiresConfirmation(),
 		Executable:       plans.Launch.Executable,
 	}, nil
 }

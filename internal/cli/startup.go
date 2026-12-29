@@ -33,7 +33,10 @@ func reviewStartup(run *space.ResolvedAgentRun, r compatibility.Report, notices 
 	if r.Decision == "refused" {
 		return v
 	}
-	v.needsReview = risks.Any()
+	v.needsReview = risks.RequiresConfirmation()
+	add(codexRuleNotice(risks.CodexRules))
+	// A personal reminder must not hide an unrelated, unexplained limit.
+	onlyReminder := len(notices) == 0 && !v.needsReview && risks.CodexRules.User
 	shared := risks.SharedCredentials
 	if shared {
 		add("Tool credentials are shared with the host process. Other tools may read them.")
@@ -49,7 +52,7 @@ func reviewStartup(run *space.ResolvedAgentRun, r compatibility.Report, notices 
 	// The version policy and local session findings are outside WarningSet.
 	// Treat them independently, including any tool credential exposure.
 	v.routine = run != nil && knownStartupVersion(host, r.Host.Version) &&
-		len(notices) == 0 && !risks.Any() && len(hostLimits) == 0 &&
+		len(notices) == 0 && !v.needsReview && len(hostLimits) == 0 &&
 		compatibility.OnlyRoutineDifferences(r, run.Output != nil)
 	v.needsReview = !v.routine
 	if v.routine {
@@ -108,10 +111,29 @@ func reviewStartup(run *space.ResolvedAgentRun, r compatibility.Report, notices 
 	} else if run != nil && run.Output != nil && r.Security.OutputValidation.RequirementResult != "satisfied" {
 		add("The host may return output without checking its format.")
 	}
-	if len(v.limits) == 0 && (knownStartupVersion(host, r.Host.Version) || adapter.HostVersionUnverifiedReason(host, r.Host.Version) == "") {
+	if (len(v.limits) == 0 || onlyReminder && len(v.limits) == 1) && (knownStartupVersion(host, r.Host.Version) || adapter.HostVersionUnverifiedReason(host, r.Host.Version) == "") {
 		add("Some requirements could not be verified. Use --verbose for details.")
 	}
 	return v
+}
+
+func codexRuleNotice(rules adapter.CodexRules) string {
+	var source string
+	switch {
+	case rules.Project && rules.System:
+		source = "Project and system"
+	case rules.Project && rules.User:
+		source = "Project and user"
+	case rules.Project:
+		source = "Project"
+	case rules.System:
+		source = "System"
+	case rules.User:
+		return "Your saved Codex rules may let commands run outside the sandbox without asking."
+	default:
+		return ""
+	}
+	return source + " rules may let Codex run commands outside the sandbox without asking."
 }
 
 // A verified series or the exact build used in Grok acceptance tests.

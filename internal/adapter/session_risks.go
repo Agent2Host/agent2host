@@ -11,12 +11,20 @@ import (
 // express. The CLI binds consent to these facts, never to the displayed text.
 // Only a fingerprint of external approval settings goes into the launch plan.
 type SessionRisks struct {
-	KiroShell         bool   `json:"kiro_shell,omitempty"`
-	SharedCredentials bool   `json:"shared_credentials,omitempty"`
-	ApprovalHooks     string `json:"approval_hooks,omitempty"`
+	KiroShell         bool       `json:"kiro_shell,omitempty"`
+	SharedCredentials bool       `json:"shared_credentials,omitempty"`
+	ApprovalHooks     string     `json:"approval_hooks,omitempty"`
+	CodexRules        CodexRules `json:"codex_rules,omitempty"`
 }
 
-func (r SessionRisks) Any() bool { return r != (SessionRisks{}) }
+// A personal command rule is an existing user choice. Bind it to this
+// launch and show it, but do not ask again solely because of that choice.
+func (r SessionRisks) RequiresConfirmation() bool {
+	if rules := r.CodexRules; rules.User && !rules.Project && !rules.System {
+		r.CodexRules = CodexRules{}
+	}
+	return r != (SessionRisks{})
+}
 
 // SessionRisksFor collects the facts known before inspecting local settings.
 func SessionRisksFor(run *space.ResolvedAgentRun, r compatibility.Report) SessionRisks {

@@ -49,7 +49,7 @@ func (a *Authorization) ValidFor(r compatibility.Report, plans adapter.Plans) er
 	if r.Decision == "refused" || a.Decision == "refused" {
 		return ErrRefused
 	}
-	if r.Decision == "allowed_with_warnings" || a.Decision == "allowed_with_warnings" || plans.Launch.Risks.Any() {
+	if r.Decision == "allowed_with_warnings" || a.Decision == "allowed_with_warnings" || plans.Launch.Risks.RequiresConfirmation() {
 		if !a.AcceptedWarnings {
 			return ErrAcceptanceRequired
 		}

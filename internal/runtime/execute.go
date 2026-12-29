@@ -250,7 +250,12 @@ func recheckSession(p Prepared, plans adapter.Plans, cmd *exec.Cmd, hostVersion 
 	if err != nil || p.HostID != adapter.HostCodex || !adapter.CodexSessionArgs(cmd.Args) {
 		return err
 	}
-	return adapter.VerifyCodexSessionServers(cmd.Path, cmd.Args[1:], cmd.Env, cmd.Dir)
+	if err := adapter.VerifyCodexSessionServers(cmd.Path, cmd.Args[1:], cmd.Env, cmd.Dir); err != nil {
+		return err
+	}
+	// The external tool listing can take several seconds. Do not carry a
+	// stale approval decision across it, even with --accept-warnings.
+	return adapter.CheckSwitches(in, plans.Launch)
 }
 
 // finish saves Host login state, removes secrets, removes the run directory,

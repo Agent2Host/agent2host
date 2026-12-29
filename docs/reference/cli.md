@@ -80,7 +80,9 @@ Prepares the native host for one Agent and starts it in the resolved work root.
 - `--accept-warnings` accepts compatibility warnings and session limits for this run. It cannot override a refusal, grant project trust, or approve the host's tool calls.
 - `--trust-grok-project` applies only to `run --host grok`. It grants [Grok folder trust](hosts-and-limits.md#grok-build-cli) for this session. Without it, Agent2Host shows the scope and asks a separate question, even with `--accept-warnings`. Press Enter to cancel. Trust can cover the whole Git repository, including the main checkout of a linked worktree. Grok requires an interactive terminal even with both flags.
 
-Agent2Host asks once about all the limits it found. Even with an `allowed` report, it requires confirmation if Kiro commands can cross file boundaries without asking, tool credentials may be shared, or a local approval hook could answer for you. If the reviewed approval configuration changes before launch, the session stops. Run `check` again to review the new settings.
+Agent2Host groups session limits into one question. It asks before starting if Kiro commands can cross file boundaries without asking, tools may share credentials, a hook can answer approval requests, or project or system rules may let Codex run commands outside its sandbox. Your personal Codex rules alone get a reminder without an extra question. A change to the reviewed approval settings during startup stops the launch.
+
+**Upgrading from alpha.6** — Some scripts that started without confirmation now exit with code `1` even when the compatibility report says `allowed`. Run `check` and read the session limits on stderr. Add `--accept-warnings` to `run` only if you accept those limits.
 
 The following rules apply to session limits and `allowed_with_warnings` reports.
 

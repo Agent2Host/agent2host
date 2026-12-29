@@ -140,11 +140,49 @@ func TestOmittedHooksDoNotShareCredentials(t *testing.T) {
 	const ref = "/hooks/agent_stop/0"
 	r.Security.SecretIsolation.Items = []compatibility.SecretIsolationItem{{Consumer: ref, Scope: "agent", Enforcement: "unknown"}}
 	r.Capabilities.Hooks.Items = []compatibility.HookItem{{Ref: ref, Disposition: "omit"}}
-	if adapter.SessionRisksFor(nil, r).Any() {
+	if adapter.SessionRisksFor(nil, r).RequiresConfirmation() {
 		t.Fatal("unused hook credential produced a warning")
 	}
 	r.Capabilities.Hooks.Items[0].Disposition = "include"
 	if !adapter.SessionRisksFor(nil, r).SharedCredentials {
 		t.Fatal("shared hook credential not disclosed")
+	}
+}
+
+func TestCodexRuleConsentOnAllowedReport(t *testing.T) {
+	r := compatibility.Report{Decision: "allowed", Host: compatibility.HostRef{ID: adapter.HostCodex}, Probe: compatibility.Probe{Fingerprint: "fixture"}}
+	for _, rules := range []adapter.CodexRules{
+		{User: true, Fingerprint: "personal"}, {Project: true, Fingerprint: "project"},
+		{System: true, Fingerprint: "system"}, {User: true, Project: true, Fingerprint: "both"},
+	} {
+		risks := adapter.SessionRisks{CodexRules: rules}
+		want := rules.Project || rules.System
+		view := reviewStartup(&space.ResolvedAgentRun{}, r, nil, risks)
+		if view.needsReview != want || len(view.limits) != 1 {
+			t.Fatalf("review=%+v for %+v", view, rules)
+		}
+		acc, err := confirmSession(r, risks, false, false, nil, io.Discard)
+		if want {
+			if !errors.Is(err, ErrWarningsNotAccepted) {
+				t.Fatalf("script started without consent: %+v", rules)
+			}
+			acc, err = confirmSession(r, risks, true, false, nil, io.Discard)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := adapter.Plans{Launch: adapter.LaunchPlan{Risks: risks, Executable: "fixture"}}
+		auth, err := MintAuthorization(r, p, acc, adapter.HostCodex)
+		if err != nil || auth.AcceptedWarnings != want || auth.ValidFor(r, p) != nil {
+			t.Fatalf("wrong consent: %+v %v", rules, err)
+		}
+		auth.AcceptedWarnings = false
+		if (auth.ValidFor(r, p) != nil) != want {
+			t.Fatalf("missing runtime consent check: %+v", rules)
+		}
+		p.Launch.Risks.CodexRules.Fingerprint = "changed"
+		if _, err := MintAuthorization(r, p, acc, adapter.HostCodex); !errors.Is(err, ErrAcceptanceMismatch) {
+			t.Fatal("accepted changed rules")
+		}
 	}
 }

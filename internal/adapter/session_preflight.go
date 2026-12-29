@@ -88,7 +88,14 @@ func CheckSwitches(in PreflightInput, planned LaunchPlan) error {
 			return fmt.Errorf("%w: %s was added while this session was being prepared; start the session again", ErrSessionConflict, name)
 		}
 	}
-	if approvalHooks != planned.Risks.ApprovalHooks {
+	var rules CodexRules
+	if in.HostID == HostCodex {
+		rules, err = codexRules(in, "/etc/codex")
+		if err != nil {
+			return err
+		}
+	}
+	if approvalHooks != planned.Risks.ApprovalHooks || rules != planned.Risks.CodexRules {
 		return fmt.Errorf("%w: approval settings changed during startup. Review them and try again", ErrSessionConflict)
 	}
 	return nil
