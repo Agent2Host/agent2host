@@ -6,17 +6,53 @@ on:
       - "v0.1.0-alpha.*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      mode: ${{ steps.ci.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check main CI for this exact commit
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/ci/release_gate.py
+
+  # A tag can be the first push of a commit. In that case run the full suite once.
   test:
+    needs: verify
+    if: needs.verify.outputs.mode == 'test'
     uses: ./.github/workflows/test.yml
 
   release:
-    needs: test
+    needs: [verify, test]
+    # A skipped test job is acceptable only when verify proved main already passed.
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      ((needs.verify.outputs.mode == 'reuse' && needs.test.result == 'skipped') ||
+       (needs.verify.outputs.mode == 'test' && needs.test.result == 'success'))
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
@@ -115,7 +151,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          # The tag may have moved while the tests or build were running.
+          current="$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs%2Ftags%2F${TAG}" --jq .sha)"
+          checkout_sha="$(git rev-parse HEAD)"
+          if [[ "$current" != "$GITHUB_SHA" || "$checkout_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::The release tag or checkout no longer matches the tested commit."
+            exit 1
+          fi
           gh release create "$TAG" \
+            --verify-tag \
             --title "$TAG" \
             --prerelease \
             --notes "Public alpha ${TAG}. Installs only the Agent2Host binary. Does not install Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI. Not a stable v0.1.0." \

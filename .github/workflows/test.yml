@@ -2,8 +2,14 @@ name: test
 
 on:
   push:
+    # Release tags go through release.yml. Keep all branch and other tag checks.
+    branches: ["**"]
+    tags-ignore: ["v0.1.0-alpha.*"]
   pull_request:
   workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -22,6 +28,8 @@ jobs:
           cache-dependency-path: |
             spec/schemas/source/v1alpha1/fixtures/package-lock.json
             spec/schemas/compatibility/v1alpha1/fixtures/package-lock.json
+      - name: Release gate tests
+        run: python3 -B -m unittest discover -s .github/ci
       - name: Source schema fixtures
         working-directory: spec/schemas/source/v1alpha1/fixtures
         run: npm ci && npm test
