@@ -1,4 +1,6 @@
 site_name: Agent2Host
+exclude_docs: |
+  multi-agents version/
 site_description: Define an Agent System once, then check and run a named agent in a native host.
 site_url: https://agent2host.github.io/agent2host/
 repo_name: Agent2Host/agent2host

@@ -7,7 +7,7 @@ This tutorial gives you one complete path from an installed `a2h` binary to a na
 You need:
 
 - `a2h` installed and available on your `PATH`; see [Install Agent2Host](install.md).
-- One supported host installed and signed in. This tutorial uses Claude Code; replace `claude-code` with `kiro` or `codex` if that is the host you installed.
+- One supported host installed and signed in. This tutorial uses Claude Code; replace `claude-code` with `kiro`, `codex`, or `antigravity-cli` if that is the host you installed.
 - Git, because release archives do not include the official example Systems yet.
 
 ## 1. Get the official example Systems
@@ -60,6 +60,11 @@ a2h run dev-studio/release-notes \
 ```
 
 If Agent2Host shows warnings, it asks for confirmation. Read them, then type `y` only if you accept them. When the command is allowed, Claude Code starts in the project you selected. You now talk to Claude Code itself; Agent2Host does not open a second chat window.
+
+Claude Code can ask up to two questions before that. In both, the answer it suggests is *No, exit*, which ends the session:
+
+1. Whether you trust the project folder, if that folder is new to Claude Code.
+2. Whether to add a new directory, `~/.a2h/runs/<run-id>/workspace`. This is Agent2Host's temporary folder for this session, with the Agent's instructions and Skills. Choose *Yes, add it* to go on. The question comes back in every session.
 
 When you leave the host session, Agent2Host removes its temporary run workspace. Your project files remain in the project directory you chose.
 

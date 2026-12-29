@@ -1,6 +1,6 @@
 # Use an existing Agent System
 
-Use this guide when you already maintain an Agent System folder and want to run one of its named agents in Claude Code, Kiro, or Codex.
+Use this guide when you already maintain an Agent System folder and want to run one of its named agents in Claude Code, Kiro, Codex, or Antigravity CLI.
 
 ## 1. Register the folder
 
@@ -17,7 +17,7 @@ a2h list
 a2h inspect <system-id>/<agent-id>
 ```
 
-Use the ids from JSON, not directory or filename guesses. After you register `./test/systems/dev-studio`, you run `dev-studio/code-reviewer`. `list` and `inspect` show the ids.
+Use the ids from JSON, not directory or filename guesses. After you register `./test/systems/dev-studio`, you run `dev-studio/release-notes`. `list` and `inspect` show the ids. `ops-desk/deploy-guard` shows a refusal: it requires a read-only sandbox that Agent2Host cannot prove on Kiro and Antigravity CLI.
 
 ## 3. Check one host
 
@@ -68,7 +68,9 @@ a2h --home "$HOME/.a2h-trial" list
 a2h --home "$HOME/.a2h-trial" check <system-id>/<agent-id> --host codex
 ```
 
-Write `~/.a2h-trial` or `"$HOME/.a2h-trial"`, not `\~/.a2h-trial`. A backslash prevents the shell from expanding `~` and creates a literal directory named `~` instead.
+Agent2Host uses `~/.a2h-trial` directly. Start with a new or empty directory, or reuse an existing [Agent2Host data directory](../reference/cli.md#global-options). If you want to keep the data in a project, dedicate a subdirectory such as `my-project/.a2h` to it.
+
+Write `~/.a2h-trial` or `"$HOME/.a2h-trial"`. A backslash before `~` prevents the shell from expanding it and creates a literal directory named `~` instead.
 
 ## Next step
 

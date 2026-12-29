@@ -82,7 +82,7 @@ Agent files currently use `agent2host/v1alpha1`. Their required fields are:
 | Definition-tree paths | Optional leading `./`, then ASCII portable path segments using letters, digits, `.`, `_`, and `-`. |
 | Definition-tree path exclusions | No spaces, `@`, backslashes, empty segments, `.` or `..` segments, or paths that escape the System folder. |
 
-The definition-tree rule applies to SOPs, skills, contexts, scripts, assets, MCP program files, hooks, and output schemas. `work_root.path_from_home` follows different, user-home path rules.
+The definition-tree rule applies to SOPs, skills, contexts, scripts, assets, MCP program files, hooks, and output schemas. `work_root.path_from_home` follows different, user-home path rules. A System cannot include files from the folders that Agent2Host manages in its home, such as `~/.a2h/runs`.
 
 ## Skills
 
@@ -106,6 +106,29 @@ Catalog a skill on the System:
 
 Then attach it to an Agent with a skill id, or `{ "id": "review", "required": false }`.
 
+### Skill frontmatter
+
+The source document must have a `*.skill.md` path. Its YAML header is optional. Agent2Host recognizes a header only when the document begins with a `---` line, followed by a valid YAML mapping and a closing `---` line. Both delimiters must be unindented. A leading UTF-8 BOM and LF or CRLF line endings are supported. If either delimiter is missing or the enclosed text does not form a YAML mapping, the whole document counts as body text.
+
+For the example above, the host receives `review/SKILL.md` with this header.
+
+```yaml
+---
+name: review
+description: A reusable review procedure.
+---
+```
+
+The catalog key `review` is the Skill ID. The catalog's `name` field, `Code review`, is a display label. Agent2Host takes the description directly from the catalog. It removes the entire original header from the session copy and preserves the body, including blank lines and later `---` separators. The original file and registered snapshot retain the original header.
+
+| Source header field | What `a2h register` reports |
+| --- | --- |
+| `name` or `description` | `SKILL-FRONTMATTER-MISMATCH` for each value that differs from the Skill ID or catalog description. |
+| `license`, `version`, `metadata`, `compatibility`, `author`, `authors`, `homepage`, `repository`, `tags`, `categories`, `title` | No warning. |
+| Any other field, including `allowed-tools`, `hooks` and `model` | `SKILL-FRONTMATTER-IGNORED` for each field. Unknown extensions may affect how a host runs a Skill. |
+
+These warnings allow registration to finish. Declare the permissions and hooks you need in the Agent's `*.agent.json` file using the supported fields. Host-specific keys such as `model` cannot select a model through Skill frontmatter.
+
 ## Contexts
 
 ```json
@@ -119,7 +142,7 @@ Then attach it to an Agent with a skill id, or `{ "id": "review", "required": fa
 ]
 ```
 
-`loading` is currently `on_demand` when present. `isolation` can be `required`, `best_effort`, or `none`.
+`loading` is currently `on_demand` when present. `isolation` can be `required`, `best_effort`, or `none`. If `isolation` is omitted, Agent2Host treats it as `none`. `required` means that the session must receive only this Agent's declared documents; it does not hide files from other programs under your account.
 
 ## MCP servers
 
@@ -203,3 +226,5 @@ An Agent can point to a JSON Schema:
 ```
 
 `enforcement` may be `best_effort` or `required`; omitted means `best_effort`. A schema path alone does not force validation.
+
+When the schema is included, Agent2Host copies the schema file into the run workspace and adds its absolute path to the host instructions. The schema guides the Agent's response. With `best_effort`, a host can run without validating the final output. With `required`, Agent2Host refuses a host that cannot guarantee validation.

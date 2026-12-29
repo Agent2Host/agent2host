@@ -5,7 +5,7 @@ hide:
 
 # Define once. Run natively.
 
-<p class="a2h-lead">Agent2Host lets you define one complete Agent System, register an exact local snapshot, and run one named Agent in Claude Code, Kiro, or Codex.</p>
+<p class="a2h-lead">Agent2Host lets you define one complete Agent System, register an exact local snapshot, and run one named Agent in Claude Code, Kiro, Codex, or Antigravity CLI.</p>
 
 [Install Agent2Host](getting-started/install.md){ .md-button .md-button--primary }
 [Run your first Agent](getting-started/first-run.md){ .md-button }
@@ -63,7 +63,7 @@ A System declares one of two choices:
 
 You need:
 
-- macOS or Linux;
+- macOS or Linux (real host sessions have been tested on macOS only);
 - a terminal;
 - an Agent2Host release binary, or Go 1.22 or newer for a source build;
 - at least one supported host installed and signed in.
@@ -73,6 +73,7 @@ You need:
 | Claude Code | `claude-code` | `claude` |
 | Kiro | `kiro` | `kiro-cli` |
 | Codex | `codex` | `codex` |
+| Antigravity CLI | `antigravity-cli` | `agy` |
 
 Agent2Host does not install, authenticate, or update these hosts. See the full [installation prerequisites](getting-started/install.md#before-you-install).
 

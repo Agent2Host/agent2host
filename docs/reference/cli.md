@@ -16,6 +16,12 @@ a2h [--home <directory>] [--json] <command> ...
 
 Use the same `--home` value consistently for `register`, `list`, `check`, and `run`. A separately chosen home is a separate local registry.
 
+`--home` takes precedence over `A2H_HOME`. Agent2Host uses the chosen directory directly, so `--home ~/.a2h-trial` puts the registry under `~/.a2h-trial/space/`. The directory may be new, empty, or an existing Agent2Host home. Its only permitted top-level entries are the directories `space/`, `runs/`, `records/`, `quarantine/`, `auth-profiles/`, legacy `host-auth/`, and a regular macOS `.DS_Store` file. Symbolic links in place of these entries are refused.
+
+If the directory contains anything else, choose an empty directory or a dedicated subdirectory such as `<directory>/.a2h`. Agent2Host stops before changing the directory. For both `check` and `run`, the [work root](../guides/work-roots.md) must be outside the resolved Agent2Host home. Neither restriction has an override.
+
+An empty value for `--home`, `--host`, or `--project`, for example from an unset variable in a script, is a usage error. An empty `A2H_HOME` counts as not set.
+
 ## Register
 
 ```bash
@@ -23,6 +29,8 @@ a2h register <system-source-directory>
 ```
 
 Validates the System and records a pinned snapshot. Run it again after changing any referenced source file.
+
+Registration warnings appear on stderr. With `--json`, the result also includes a `warnings` array with an `id` and `detail` for each warning. A [Skill frontmatter warning](source-format.md#skill-frontmatter) tells you which fields the session copy will replace or discard. It does not block registration or require `--accept-warnings`.
 
 ## List and inspect
 
@@ -37,12 +45,12 @@ a2h inspect <system-id>/<agent-id>
 
 ```bash
 a2h check <system-id>/<agent-id> \
-  --host <claude-code|kiro|codex> \
+  --host <claude-code|kiro|codex|antigravity-cli> \
   [--project <existing-directory>] \
   [--require-strict-read]
 ```
 
-Checks whether the selected host can start that Agent. It does not start a host or materialize a host configuration.
+Checks whether the selected host can start that Agent. It does not start a host or materialize a host configuration. A refusal prints the unmet requirement on stderr, including the feature and host when Agent2Host can name them. `--json` keeps the frozen compatibility report on stdout.
 
 `--project` is valid only when the System uses current-project work-root mode. `--require-strict-read` asks Agent2Host to refuse unless it can make the stronger filesystem-read promise; see [Supported hosts and limitations](hosts-and-limits.md).
 
@@ -50,7 +58,7 @@ Checks whether the selected host can start that Agent. It does not start a host 
 
 ```bash
 a2h run <system-id>/<agent-id> \
-  --host <claude-code|kiro|codex> \
+  --host <claude-code|kiro|codex|antigravity-cli> \
   [--project <existing-directory>] \
   [--require-strict-read] \
   [--verbose] \
@@ -60,6 +68,7 @@ a2h run <system-id>/<agent-id> \
 Prepares the native host for one Agent and starts it in the resolved work root.
 
 - `--project` applies only to current-project mode.
+- `run` refuses with exit code `1` when the host could use something with the same name from outside the session instead of the Agent's own: an Agent on Kiro, a Skill on Claude Code or Kiro, or an MCP server on Codex. `check` gives the same answer.
 - `--require-strict-read` refuses launch unless the stronger read-boundary requirement holds.
 - `--verbose` prints run details after the session ends.
 - `--accept-warnings` accepts an `allowed_with_warnings` result for non-interactive scripts. Interactive terminals normally ask `Start this session? [y/N]`.
@@ -72,7 +81,7 @@ The current alpha does **not** forward arbitrary native-host arguments. Do not a
 a2h remove <system-id>
 ```
 
-Removes the registered snapshot. It does not delete the original Agent System folder or user files in a work root.
+Removes the registered snapshot and cleans up recognized records and inactive run directories associated with that System. The original Agent System folder, user files in a work root, and saved host sign-in state stay in place.
 
 ## Clean local leftovers
 
@@ -81,6 +90,16 @@ a2h clean [--runtime] [--quarantine] [--host-state --host <id>] [--dry-run]
 ```
 
 Use `a2h clean` to handle leftover local run material after an interrupted or incomplete cleanup. Start with `--dry-run` to see paths before deletion.
+
+| Scope | What it removes |
+| --- | --- |
+| `--runtime` (default) | Recoverable leftovers from inactive runs and expired run records. Registered Systems, quarantine, and saved host state stay in place. |
+| `--quarantine` | Recognized inactive run directories previously set aside after a recovery failure. |
+| `--host-state --host <id>` | Agent2Host's saved sign-in profile for that host. Other profiles and the host's own login stay in place. |
+
+The next `run` and `clean --runtime` both recover interrupted sessions. Recovery checks for a real directory under `runs/` with a 16-digit hexadecimal ID and a recognized run marker, lock pair, or legacy directory structure. It can recover a crash even if no run record was written. It leaves live sessions, sessions still starting, and unrecognized directories alone. If recovery cannot safely clear secrets and remove an inactive workspace, it sets the workspace aside in `quarantine/` and reports it.
+
+Runtime cleanup keeps up to the 1,000 newest records from the last 30 days. Only regular `records/<run-id>.json` files with matching IDs and valid Agent2Host run data count. Ordinary JSON files, malformed records, and symbolic links are skipped.
 
 ## Version
 

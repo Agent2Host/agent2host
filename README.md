@@ -1,10 +1,10 @@
 # Agent2Host
 
-You already use Claude Code, Kiro, or Codex — or you are about to. You want one agent (who it is, how it works, what it must not do, where it works) that you can open in any of those hosts without rewriting the setup each time. The host keeps its own tools. The Agent declares access scope.
+You already use Claude Code, Kiro, Codex, or Antigravity CLI — or you are about to. You want one agent (who it is, how it works, what it must not do, where it works) that you can open in any of those hosts without rewriting the setup each time. The host keeps its own tools. The Agent declares access scope.
 
 Agent2Host does that. You write the agent as a folder, register a snapshot on this machine, check that the host you picked can honor the rules, then Agent2Host starts **that host's own process** with the login and settings already on this machine.
 
-It is not a new chat app and not a new model. It does not install Claude Code, Kiro, or Codex, and it does not sign you in. If you only want to open those hosts and talk, you do not need Agent2Host.
+It is not a new chat app and not a new model. It does not install Claude Code, Kiro, Codex, or Antigravity CLI, and it does not sign you in. If you only want to open those hosts and talk, you do not need Agent2Host.
 
 This is a public alpha, not a stable 1.0. `a2h version` prints the exact build.
 
@@ -17,8 +17,8 @@ Folder on disk
 
 ## Before you start
 
-1. You are on macOS or Linux.
-2. At least one supported host is already installed and signed in: `claude`, `kiro-cli`, or `codex`.
+1. You are on macOS or Linux. Real host sessions have been tested on macOS only; see [Install on Linux](docs/getting-started/install.md#linux).
+2. At least one supported host is already installed and signed in: `claude`, `kiro-cli`, `codex`, or `agy`.
 3. You can use a normal terminal.
 
 `a2h help` and `a2h <command> --help` print usage.
@@ -28,6 +28,7 @@ Folder on disk
 | Claude Code | `claude-code` | `claude` |
 | Kiro | `kiro` | `kiro-cli` |
 | Codex | `codex` | `codex` |
+| Antigravity CLI | `antigravity-cli` | `agy` |
 
 ## Install
 
@@ -42,7 +43,7 @@ a2h help
 
 Later: `brew update && brew upgrade a2h`.
 
-Without Homebrew, download the archive for your machine from the [latest Release](https://github.com/agent2host/agent2host/releases/latest). Copy the tag from that page, then:
+Without Homebrew, download the archive for your machine from the [Releases page](https://github.com/agent2host/agent2host/releases). Copy the newest tag from that page, then:
 
 | Machine | Archive suffix |
 | --- | --- |
@@ -81,9 +82,9 @@ git clone https://github.com/agent2host/agent2host.git
 cd agent2host
 a2h register ./test/systems/dev-studio
 a2h list
-a2h inspect dev-studio/code-reviewer
-a2h check dev-studio/code-reviewer --host claude-code
-a2h run dev-studio/code-reviewer --host claude-code --project /absolute/path/to/a/project
+a2h inspect dev-studio/release-notes
+a2h check dev-studio/release-notes --host claude-code
+a2h run dev-studio/release-notes --host claude-code --project /absolute/path/to/a/project
 ```
 
 If you built from source here and did not copy `a2h` to `$HOME/bin`, use `./a2h`. Also available: `ops-desk`, `research-lab`.
@@ -100,9 +101,9 @@ a2h check <system-id>/<agent-id> --host claude-code
 a2h run <system-id>/<agent-id> --host claude-code
 ```
 
-The name you run is **`system-id/agent-id` from the JSON**, not the folder name. After you register `./test/systems/dev-studio`, you run `dev-studio/code-reviewer`. `list` and `inspect` show the ids.
+The name you run is **`system-id/agent-id` from the JSON**, not the folder name. After you register `./test/systems/dev-studio`, you run `dev-studio/release-notes`. `list` and `inspect` show the ids. `ops-desk/deploy-guard` shows a refusal: it requires a read-only sandbox that Agent2Host cannot prove on Kiro and Antigravity CLI.
 
-`register` stores a snapshot. Edits on disk do nothing until you register that folder again.
+`register` stores a snapshot and leaves your source files unchanged. Register the folder again to pick up edits. If a Skill already has [YAML frontmatter](docs/reference/source-format.md#skill-frontmatter), Agent2Host builds a fresh header from `system.json` for the session copy.
 
 ### 3. Write your own
 
@@ -180,7 +181,7 @@ a2h clean
 a2h version
 ```
 
-Registered systems live under `~/.a2h/` unless you set `--home` or `A2H_HOME`. `a2h clean` removes leftover run workspaces, not registered systems.
+Registered systems live under `~/.a2h/` by default. For a separate trial, use a dedicated directory such as `--home ~/.a2h-trial` or set `A2H_HOME`. Choose a [work root](docs/guides/work-roots.md) outside that data directory. Preview cleanup of recognized run leftovers and expired records with `a2h clean --dry-run`.
 
 ## More detail in this repository
 

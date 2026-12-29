@@ -53,6 +53,8 @@ Use this procedure when a test or command fails.
 
 The Skill document contains reusable behavior. Do not put secret values or host-specific configuration in it.
 
+If you already have a host's `SKILL.md`, copy it to `skills/debugging.skill.md`. You can leave its YAML header in place. Agent2Host keeps the source intact and prepares a session copy with a new header.
+
 ### 2. Catalog the skill in `system.json`
 
 Add a `skills` entry at the top level of the System:
@@ -76,6 +78,8 @@ Add a `skills` entry at the top level of the System:
 }
 ```
 
+The host sees `debugging` as the Skill name and the description above. `a2h register` warns about a conflicting name or description and lists ignored options such as `allowed-tools`, `hooks` and `model`. Review the [frontmatter rules](../reference/source-format.md#skill-frontmatter) and declare any required permissions and hooks on the Agent.
+
 ### 3. Attach the skill to an Agent
 
 In `agents/implementer.agent.json`, add its id:
@@ -89,6 +93,21 @@ A string means the Skill is required. To make it optional on hosts that cannot r
 ```json
 "skills": [{ "id": "debugging", "required": false }]
 ```
+
+If the Skill document refers to companion files, declare those files on the System catalog entry:
+
+```json
+"debugging": {
+  "name": "Debugging",
+  "description": "A repeatable procedure for diagnosing failures.",
+  "document": "./skills/debugging.skill.md",
+  "scripts": ["./scripts/repro-hint.py"],
+  "contexts": ["./contexts/debug-notes.md"],
+  "assets": ["./assets/glossary.txt"]
+}
+```
+
+Agent2Host places those companion files next to the generated `SKILL.md`, preserving their relative paths. It appends a list of absolute paths after the Skill body so the host can find the files from the project directory. You can keep references such as `scripts/repro-hint.py` and `assets/glossary.txt` in the body. The run stops if a required Skill's companion file cannot be delivered.
 
 ## Attach context
 
@@ -118,11 +137,15 @@ Attach it in the Agent file:
 ]
 ```
 
-The current format supports `on_demand` loading. `isolation` can be:
+The current format supports `on_demand` loading. Agent2Host delivers the context files and names their workspace paths in the generated SOP or host instructions. It does not claim that a host delays loading until the model asks. `isolation` can be:
 
 - `none` — no separation requested;
 - `best_effort` — use separation when the host can provide it;
 - `required` — refuse a host that cannot meet the requirement.
+
+Isolation means that the session gets only the documents this Agent and its Skills declare, not those of other Agents in the same System. The copies are not written into your host settings or project, and they are removed when the session ends. It does not hide the files from other programs that run under your account.
+
+If `isolation` is omitted, it is treated as `none`. Compatibility reports still record `none`, `best_effort`, or `required`. An omitted field is not rewritten as `required`.
 
 A Skill may also own context. Put its paths in that Skill's `contexts` array when the documents belong to the reusable procedure rather than one Agent.
 
@@ -144,7 +167,9 @@ Add this declaration to the Agent:
 }
 ```
 
-The current format supports `stdio`. `tools` is an allow-list: declaring a server does not authorize every tool that server might expose.
+The current format supports `stdio`. `tools` is an allow-list: declaring a server does not authorize every tool that server might expose. The host does not ask you before it calls a tool on this list, so list only tools that may run on their own.
+
+A session uses only the servers declared here. Servers you set up for the host yourself are not available to the Agent, so declare any that it needs. Use a name that none of your own servers has: Codex refuses the run on a clash. Some hosts also do not accept every [server and tool name](../reference/hosts-and-limits.md#names-that-a-host-does-not-accept).
 
 Create `mcp/repo-tools.py` as a minimal, runnable MCP server:
 
@@ -251,6 +276,14 @@ Declare it on the Agent:
 
 `files` ensures the registered snapshot contains the program. A required hook can cause `check` to refuse a host that cannot reproduce it. Use `required: false` only when omission is acceptable.
 
+Codex does not turn on session hooks by itself. After Codex starts, open `/hooks` and trust them; until then they do not run. This is needed in every session. Trust them before you send your first message, because Codex runs a `session_start` hook with that message. `check` and `run` say so, and `run` asks you to confirm first. Agent2Host does not write the user's `~/.codex` trust state and does not pass `--dangerously-bypass-hook-trust`.
+
+To block a tool from a `before_tool_call` hook, exit with code `2`. This works on Claude Code, Kiro, Codex, and Antigravity CLI. Antigravity CLI itself ignores exit codes and expects deny JSON, so Agent2Host translates exit `2` into that answer; a hook that prints `{"decision":"deny"}` and exits `0` also works there. Do not rely on any other failure to block a tool: with another exit code, a timeout, or invalid output, the tool call can go ahead.
+
+A hook cannot grant extra access. If the Agent's permissions or approval rules require a confirmation, the host still asks even when the hook answers "allow".
+
+The hook receives the host's own JSON on standard input, so field names differ between hosts. Match only the tool input, not the whole payload: Antigravity CLI also sends the user's latest message.
+
 ## Bind a secret safely
 
 Never put a token, password, private key, `.env` file, or literal secret in the Agent System. Declare only the name of a local environment variable on the component that consumes it.
@@ -281,7 +314,9 @@ Set the value on the machine before running:
 export REPO_TOOLS_TOKEN='your-local-value'
 ```
 
-The System stores `REPO_TOOLS_TOKEN`, not its value. Put an `environment` array directly on the Agent for a host-session variable, or on a hook for a value used only by that hook.
+The System stores `REPO_TOOLS_TOKEN`, not its value. Put an `environment` array directly on the Agent for a host-session variable, or on a hook when only that hook needs it.
+
+No host gives hooks a private environment. On Claude Code, Kiro, and Antigravity CLI, a value bound to a hook is placed on the host process environment, and other tools in that session may be able to read it. Without `--json`, `check` and `run` print a notice when this happens.
 
 On Kiro, Agent2Host writes `${REPO_TOOLS_TOKEN}` in the host config and puts the value on the Kiro process environment, as Kiro documents. That keeps the value out of the config file. It does not hide the value from the rest of that session.
 

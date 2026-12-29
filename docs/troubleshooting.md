@@ -30,6 +30,7 @@ Agent2Host does not install or authenticate the host. Confirm its executable wor
 claude --version
 kiro-cli --version
 codex --version
+agy --version
 ```
 
 Run only the command for the host you chose. Complete its own sign-in flow, then return to `a2h check`.
@@ -51,7 +52,7 @@ That means `system.json` is missing `work_root`. Extra JSON keys are also reject
 
 ## `system-id/agent-id` is not found
 
-The run name comes from JSON, not the source folder name. `check dev-studio --host claude-code` is incomplete; the name is `dev-studio/code-reviewer`. Inspect the registered snapshot:
+The run name comes from JSON, not the source folder name. `check dev-studio --host claude-code` is incomplete; the name is `dev-studio/release-notes`. Inspect the registered snapshot:
 
 ```bash
 a2h list
@@ -59,6 +60,12 @@ a2h inspect <system-id>/<agent-id>
 ```
 
 If you registered into a separate home, include the same `--home` flag on these commands.
+
+## Agent2Host refuses my data directory or project
+
+If the error mentions an unexpected entry under `--home`, keep your files in place and choose a separate directory such as `--home ~/.a2h-trial`. Register the System there and use that same home for subsequent commands. The [CLI reference](reference/cli.md#global-options) lists the allowed entries.
+
+If the error mentions a work root inside Agent2Host home, switch to a project outside that directory. For a fixed archive, check `work_root.path_from_home` in the System definition. A symbolic link into Agent2Host home also counts as an internal path.
 
 ## I changed my System, but the host still sees the old instructions
 
@@ -89,13 +96,39 @@ Read [Choose a work root](guides/work-roots.md) for the full model.
 
 ## `check` warns or refuses
 
-Read the exact message first. A warning means the host can start but Agent2Host cannot verify or reproduce every requested restriction. A refusal means the selected host cannot satisfy a required condition for this Agent.
+Read the exact message first. A warning means the host can start but Agent2Host cannot verify or reproduce every requested restriction. A refusal means the selected host cannot satisfy a required condition for this Agent. `check` and `run` print that reason, for example required output validation, a name conflict, or a sandbox the host cannot prove.
 
 Try a different supported host only if that is appropriate for the Agent, or adjust the Agent System's declared requirement deliberately. Do not remove a boundary merely to make a warning disappear.
 
 See [Supported hosts and limitations](reference/hosts-and-limits.md).
 
+## `session conflict`
+
+Something in your project or host settings has the same name as part of the Agent, and the host could use it instead. The message names the file or server. Rename or move it, or use another project folder.
+
+## `rename it, or use another Host`
+
+The host does not accept the name of a Skill or a tool, or has something of its own with that name. The message says which one. Rename it in the Agent System, and in the program of the tool server if it is a tool. See [Names that a host does not accept](reference/hosts-and-limits.md#names-that-a-host-does-not-accept).
+
+## `Claude Code could not list its plugins`
+
+Before a session, Agent2Host asks Claude Code which plugins it would load, because a plugin can approve what the Agent may not do. Run `claude plugin list` in the same folder to see the reason. A slow or offline machine can also cause it; try again.
+
+## Claude Code asks about a directory I do not know
+
+`~/.a2h/runs/<run-id>/workspace` is Agent2Host's temporary folder for this session. It holds the Agent's instructions and Skills and is removed when the session ends. Choose *Yes, add it* to go on; *No, exit* ends the session. The question comes back in every session.
+
+## My Codex hooks do not run
+
+Codex keeps session hooks off until you trust them. Open `/hooks` in the session and trust them before you send your first message. A new session needs this again.
+
+## `git push` over SSH fails in a Codex session
+
+Codex sessions cannot read `~/.ssh`. Push from your own terminal.
+
 ## A run left temporary files behind
+
+The next `a2h run` or `a2h clean` attempts to recover recognized workspaces under the same Agent2Host home. If the Host process of an interrupted run is still alive, its files stay until it ends. Recovery leaves unrecognized directories in place, even when their names look like run IDs.
 
 Start safely:
 
@@ -103,7 +136,7 @@ Start safely:
 a2h clean --dry-run
 ```
 
-Then use the relevant `a2h clean` scope. `clean` addresses Agent2Host local runtime material; it does not delete the source System folder or files in your work root.
+Run `a2h clean` to recover the listed workspaces and remove expired records. If recovery reports a workspace set aside in quarantine, preview `a2h clean --quarantine --dry-run` before using `a2h clean --quarantine`. Check the [cleanup scopes](reference/cli.md#clean-local-leftovers) before removing saved host state.
 
 ## I used `\~/.a2h-trial` and now there is a folder named `~`
 

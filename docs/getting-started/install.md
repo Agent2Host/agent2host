@@ -1,6 +1,6 @@
 # Install Agent2Host
 
-Homebrew is the recommended install. A release archive is the fallback. Both install only the Agent2Host binary. They do not install Claude Code, Kiro, or Codex.
+Homebrew is the recommended install. A release archive is the fallback. Both install only the Agent2Host binary. They do not install Claude Code, Kiro, Codex, or Antigravity CLI.
 
 This is a public alpha, not a stable 1.0. `a2h version` prints the exact build you have.
 
@@ -10,7 +10,7 @@ You need:
 
 - **macOS or Linux** on `arm64` or `amd64`;
 - **a terminal** and permission to place `a2h` on your `PATH`;
-- **one native host installed and signed in**: Claude Code (`claude`), Kiro (`kiro-cli`), or Codex (`codex`);
+- **one native host installed and signed in**: Claude Code (`claude`), Kiro (`kiro-cli`), Codex (`codex`), or Antigravity CLI (`agy`);
 - **Git** only if you want to clone the official examples or build from source;
 - **Go 1.22 or newer** only if you choose a source build.
 
@@ -22,6 +22,8 @@ claude --version
 kiro-cli --version
 # or
 codex --version
+# or
+agy --version
 ```
 
 Agent2Host launches the host you already use. It does not install that host, choose its model, or complete its sign-in flow.
@@ -45,7 +47,7 @@ brew upgrade a2h
 
 ## Install a release archive
 
-Use this path when you do not have Homebrew. Open the [latest GitHub Release](https://github.com/agent2host/agent2host/releases/latest) and copy its tag. Download the archive for your machine.
+Use this path when you do not have Homebrew. Open the [GitHub Releases page](https://github.com/agent2host/agent2host/releases) and copy the newest tag. Download the archive for your machine.
 
 | Machine | Archive suffix |
 | --- | --- |
@@ -93,6 +95,16 @@ Use the same steps with the `linux-amd64` or `linux-arm64` archive. Add `$HOME/b
 echo 'export PATH="$HOME/bin:$PATH"' >> ~/.bashrc
 source ~/.bashrc
 ```
+
+For Claude Code, also install the two packages that its sandbox needs on Linux. On Debian and Ubuntu:
+
+```bash
+sudo apt-get install bubblewrap socat
+```
+
+Agent2Host always asks Claude Code for that sandbox. Official docs say Claude Code then refuses to start when the sandbox is unavailable. `a2h check` does not look for these packages. If Ubuntu blocks `bubblewrap`, see [Claude Code's sandbox troubleshooting](https://code.claude.com/docs/en/sandbox-troubleshooting).
+
+Real sessions with the four hosts have been tested on macOS only. On Linux, Agent2Host itself is tested, with stand-ins for the hosts. See [Hosts and limits](../reference/hosts-and-limits.md).
 
 ## Verify the download
 

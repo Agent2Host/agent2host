@@ -11,6 +11,12 @@ It is not:
 
 Every new `agent2host/v1alpha2` System must choose one mode in `system.json`.
 
+## Keep the work root outside Agent2Host data
+
+Both `check` and `run` resolve the project, current directory, or fixed archive before starting the host. They refuse the [Agent2Host data directory](../reference/cli.md#global-options) itself and any location inside it, including paths reached through symbolic links. This check also covers a fixed archive that has yet to be created. `--accept-warnings` cannot override it.
+
+For example, with the default data directory `~/.a2h`, you can use `~` or `~/projects/demo` as your work root. A project may contain the data directory. Using `~/.a2h` or `~/.a2h/runs` as the project would expose Agent2Host's own data as project files, so Agent2Host refuses both.
+
 ## Current-project mode
 
 Use `invocation` for an agent that works on whichever project the person chooses today: a code reviewer, test runner, or repository assistant.
@@ -28,6 +34,8 @@ a2h run demo-system/demo \
 ```
 
 If you omit `--project`, Agent2Host uses the directory from which you invoke `a2h`. This is the same familiar model as opening a coding host in a project directory.
+
+If a part of the path is a link, the session opens the folder that the link leads to, and Agent2Host shows that path as `Work root`. Use the path that is shown when you name a file by its full path: Claude Code, Codex, and Antigravity CLI can refuse to write to a file when its path goes through the link.
 
 ## Fixed-archive mode
 
@@ -64,12 +72,16 @@ This means a rejected launch, a failed check, or a declined warning does not lea
 
 ## Path rules for fixed archives
 
+A fixed archive is accepted only when its real location, after resolving every existing parent symlink, stays inside the user's home directory. Agent2Host repeats that check immediately before creating or using the directory. A path that escapes home through a symlink is refused.
+
 `path_from_home` uses `/` between path segments. Each segment may use normal macOS folder characters, including spaces, `@`, and Unicode. Do not use:
 
 - an absolute path;
-- `~`;
+- `~` or `\` at the start;
 - `/` or `:` within one segment;
 - `.` or `..` as a segment.
+
+`a2h register` refuses such a path.
 
 ## Legacy Systems
 
