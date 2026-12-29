@@ -16,6 +16,9 @@ Thumbs.db
 *.key
 credentials.json
 
+# Claude Code local settings
+.claude/
+
 # Agent2Host local state (never commit user homes)
 .a2h/
 a2h-home/

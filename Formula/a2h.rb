@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
 class A2h < Formula
-  desc "Register an Agent System and run a Named Agent on Claude Code, Kiro, or Codex"
+  desc "Register an Agent System and run a Named Agent on Claude Code, Kiro, Codex, or Antigravity CLI"
   homepage "https://github.com/agent2host/agent2host"
   license "Apache-2.0"
   head "https://github.com/agent2host/agent2host.git", branch: "main"
 
   depends_on "go" => :build
-  # Does not install Claude Code, Kiro, or Codex.
+  # Does not install Claude Code, Kiro, Codex, or Antigravity CLI.
 
   def install
     ver = if build.head?

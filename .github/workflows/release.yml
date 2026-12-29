@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: "1.27.5"
       - name: Build artifacts
         env:
           CGO_ENABLED: "0"
@@ -65,7 +65,7 @@ jobs:
               "\n".join(
                   [
                       "class A2h < Formula",
-                      '  desc "Register an Agent System and run a Named Agent on Claude Code, Kiro, or Codex"',
+                      '  desc "Register an Agent System and run a Named Agent on Claude Code, Kiro, Codex, or Antigravity CLI"',
                       '  homepage "https://github.com/agent2host/agent2host"',
                       f'  version "{version}"',
                       '  license "Apache-2.0"',
@@ -103,6 +103,14 @@ jobs:
               )
           )
           PY
+      - name: Check Homebrew tap token
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not set. Add a fine-grained PAT with contents write on Agent2Host/homebrew-tap."
+            exit 1
+          fi
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,7 +118,7 @@ jobs:
           gh release create "$TAG" \
             --title "$TAG" \
             --prerelease \
-            --notes "Public alpha ${TAG}. Installs only the Agent2Host binary. Does not install Claude Code, Kiro, or Codex. Not a stable v0.1.0." \
+            --notes "Public alpha ${TAG}. Installs only the Agent2Host binary. Does not install Claude Code, Kiro, Codex, or Antigravity CLI. Not a stable v0.1.0." \
             dist/a2h-${TAG}-darwin-arm64.tar.gz \
             dist/a2h-${TAG}-darwin-amd64.tar.gz \
             dist/a2h-${TAG}-linux-amd64.tar.gz \
@@ -122,10 +130,6 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "${GH_TOKEN:-}" ]; then
-            echo "HOMEBREW_TAP_TOKEN is not set. Add a fine-grained PAT with contents write on Agent2Host/homebrew-tap."
-            exit 1
-          fi
           git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/Agent2Host/homebrew-tap.git" tap-src
           mkdir -p tap-src/Formula
           cp dist/a2h.rb tap-src/Formula/a2h.rb
