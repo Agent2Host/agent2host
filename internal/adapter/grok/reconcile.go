@@ -14,7 +14,7 @@ import (
 // ReconcilePlans rejects changes to the session policy and launch after
 // assessment, including extra arguments, hooks and undeclared MCP tools.
 // Evaluation.Project checks all portable dispositions and payloads separately.
-func ReconcilePlans(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, _ adapter.ProjectionContext) error {
+func ReconcilePlans(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) error {
 	if run == nil || np.HostID != adapter.HostGrok || !intent.Has(adapter.ControlSandbox) || !intent.Has(adapter.ControlPermissions) || !intent.Has(adapter.ControlApprovals) {
 		return fmt.Errorf("%w: missing Grok session controls", adapter.ErrSemanticMismatch)
 	}
@@ -25,7 +25,7 @@ func ReconcilePlans(run *space.ResolvedAgentRun, intent adapter.ControlIntent, r
 	if err := adapter.CheckGrokSecretNames(lp.Secrets); err != nil {
 		return err
 	}
-	config, err := controlFiles(run, report)
+	config, err := controlFiles(run, report, pctx.TurnedOff)
 	if err != nil {
 		return err
 	}

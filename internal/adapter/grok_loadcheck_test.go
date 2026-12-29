@@ -31,7 +31,8 @@ const grokTestInspect = `{
 	"grokVersion":"2.0.25",
 	"externalCompat":{"cells":[{"surface":"sessions","enabled":false}]},
 	"projectInstructions":[{"path":"/inspection/.a2h-grok/rules/a2h.md","scope":"global","fileType":"rules","sizeBytes":4}],
-	"permissions":{"mcpManagedServersOnly":"enforced","enforced":[
+	"permissions":{"loaded":3,"sources":["/inspection/.a2h-grok/requirements.toml (requirements)"],
+	"mcpManagedServersOnly":"enforced","enforced":[
 		{"setting":"alwaysApprove","enabled":false},
 		{"setting":"projectMcpServers","enabled":false}
 	]},
@@ -52,6 +53,12 @@ args = ["arg"]
 extends = "read-only"
 [ui]
 disable_bypass_permissions_mode = true
+[features]
+cursor_project_policy = false
+[permission]
+allow = ["MCPTool(kit__echo)"]
+ask = ["Bash"]
+deny = ["Agent"]
 `
 	const hooks = `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"log"}]}]}}`
 	return Plans{
@@ -90,6 +97,11 @@ case "$*" in
   --help) echo '` + strings.TrimSuffix(help, " --trust --no-leader") + `' ;;
   "completions bash") echo 'opts="` + strings.Split(help, "\n")[2] + `"' ;;
   *)
+    if grep -q 'imported = true' "$GROK_HOME/config.toml"; then
+      grep -q 'a2h-probe' "$HOME/.claude/settings.json"
+    else
+      test ! -e "$HOME/.claude/settings.json"
+    fi
     test -s "$GROK_HOME/rules/a2h.md"
     test ! -e "$GROK_HOME/../mcp/server.py"
     test -s "$GROK_HOME/skills/notes/SKILL.md"
@@ -251,5 +263,83 @@ func TestGrokNativeCheckRequiresEffectivePolicy(t *testing.T) {
 		if err := checkGrokServers(raw, np); !errors.Is(err, ErrLoadCheck) {
 			t.Errorf("accepted server list %s", raw)
 		}
+	}
+}
+
+func TestGrokInspectionChecksPermissionCountAndOrigin(t *testing.T) {
+	p := ProbeResult{HostVersion: grokTestVersion}
+	np := grokLoadCheckPlans().Projection
+	const source = `"/inspection/.a2h-grok/requirements.toml (requirements)"`
+	for name, change := range map[string][2]string{
+		"missing count":  {`"loaded":3,`, ""},
+		"ignored rule":   {`"loaded":3`, `"loaded":2`},
+		"extra rule":     {`"loaded":3`, `"loaded":4`},
+		"missing source": {source, ""},
+		"another home":   {source, `"/other/.a2h-grok/requirements.toml (requirements)"`},
+		"extra source":   {source, source + `,"/project/.cursor/cli.json"`},
+		"skipped rule":   {`"loaded":3`, `"loaded":3,"skipped":[{}]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := strings.Replace(grokTestInspect, change[0], change[1], 1)
+			if err := checkGrokInspection(raw, p, np, "/inspection"); !errors.Is(err, ErrLoadCheck) {
+				t.Fatalf("accepted invalid permissions: %v", err)
+			}
+		})
+	}
+
+	// A different Agent can have no MCP grants and more file restrictions.
+	for i, f := range np.Files {
+		if f.RelPath == grokRequirements {
+			cfg := strings.Replace(string(f.Content), `["MCPTool(kit__echo)"]`, "[]", 1)
+			np.Files[i].Content = []byte(strings.Replace(cfg, `["Agent"]`, `["Agent","Edit","Write"]`, 1))
+		}
+	}
+	if err := checkGrokInspection(grokTestInspect, p, np, "/inspection"); !errors.Is(err, ErrLoadCheck) {
+		t.Fatal("accepted the previous Agent's loaded count")
+	}
+	updated := strings.Replace(grokTestInspect, `"loaded":3`, `"loaded":4`, 1)
+	if err := checkGrokInspection(updated, p, np, "/inspection"); err != nil {
+		t.Fatalf("rejected updated permission count: %v", err)
+	}
+}
+
+func TestGrokClaudeMarkerRequiresIndependentPermissionCheck(t *testing.T) {
+	plans := grokLoadCheckPlans()
+	p := ProbeResult{HostVersion: GrokTestedBuild, Capabilities: assumedCapabilities(HostGrok)}
+	const diagnostic = `{"target":"configKey","path":"claude_compat","kind":"unknown-field","reason":"unrecognized config key"}`
+	raw := strings.Replace(grokTestInspect, "{", `{"configWarnings":[`+diagnostic+`],`, 1)
+	check := func(r string) error { return checkGrokInspection(r, p, plans.Projection, "/inspection") }
+	if err := check(raw); !errors.Is(err, ErrLoadCheck) {
+		t.Fatal("accepted unrelated warning")
+	}
+	plans.Projection.Files[2].Content = append(plans.Projection.Files[2].Content, "\n[claude_compat]\nimported = true\n"...)
+	if err := checkGrokProjection(p, plans); !errors.Is(err, ErrLoadCheck) {
+		t.Fatal("accepted unplanned marker")
+	}
+	plans.Launch.TurnedOff = []string{GrokClaudeGrants}
+	if err := checkGrokProjection(p, plans); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		strings.Replace(raw, "claude_compat", "other", 1),
+		strings.Replace(raw, "unknown-field", "invalid-value", 1),
+		strings.Replace(raw, diagnostic, diagnostic+",{}", 1),
+		strings.Replace(raw, `"loaded":3`, `"loaded":4`, 1),
+		strings.Replace(raw, "requirements.toml (requirements)", "settings.json (settings)", 1),
+	} {
+		if err := check(bad); !errors.Is(err, ErrLoadCheck) {
+			t.Errorf("ignored unexpected diagnostic or permissions: %v", err)
+		}
+	}
+	p.HostVersion = grokTestVersion
+	if err := check(raw); !errors.Is(err, ErrLoadCheck) {
+		t.Fatal("accepted diagnostic on unverified build")
+	}
+	p.Executable = grokStub(t, grokTestVersion, grokTestHelp)
+	if err := nativeGrokLoadCheck(p, plans); err != nil {
+		t.Fatal(err)
 	}
 }

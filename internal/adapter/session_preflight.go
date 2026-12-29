@@ -57,6 +57,8 @@ func sessionSwitches(in PreflightInput) (off, notices []string, err error) {
 	switch in.HostID {
 	case HostClaudeCode:
 		return claudeSwitches(in)
+	case HostGrok:
+		return grokClaudeSwitches(in)
 	case HostCodex:
 		if off = codexOtherSkills(in); len(off) > 0 {
 			notices = []string{fmt.Sprintf("These Skills are off in this session, because the Agent has its own with the same name: %s.", strings.Join(off, ", "))}

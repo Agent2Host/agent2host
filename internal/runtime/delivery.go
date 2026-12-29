@@ -8,11 +8,20 @@ import (
 
 	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/adapter/codex"
+	"github.com/agent2host/agent2host/internal/adapter/grok"
 )
+
+func grokPolicy(p Prepared, f adapter.ProjectionFile) bool {
+	return p.HostID == adapter.HostGrok && f.Class == adapter.DestProjection &&
+		f.RelPath == grok.RequirementsRel && len(f.Verbatim) == 0
+}
 
 // expandedFile renders only the gaps between snapshot intervals. Never try
 // to rediscover the boundaries by searching for text in a user's document.
-func expandedFile(p Prepared, f adapter.ProjectionFile) ([]byte, error) {
+func expandedFile(p Prepared, f adapter.ProjectionFile, omitted []string) ([]byte, error) {
+	if grokPolicy(p, f) {
+		f.Content = grok.DropOmittedMCPEnvVars(f.Content, omitted)
+	}
 	toml := strings.HasSuffix(strings.ToLower(f.RelPath), ".toml")
 	var out bytes.Buffer
 	generated := func(body []byte) {
@@ -51,12 +60,13 @@ func readDelivery(p Prepared, f adapter.ProjectionFile) (string, []byte, error) 
 	return dest, body, err
 }
 
-func expandWorkspaceInFiles(p Prepared, plan adapter.NativeProjectionPlan) error {
+func renderSessionFiles(p Prepared, plan adapter.NativeProjectionPlan, omitted []string) error {
 	for _, f := range plan.Files {
-		if !bytes.Contains(f.Content, []byte("$A2H_")) {
+		grokEnv := len(omitted) != 0 && grokPolicy(p, f)
+		if !grokEnv && !bytes.Contains(f.Content, []byte("$A2H_")) {
 			continue
 		}
-		body, err := expandedFile(p, f)
+		body, err := expandedFile(p, f, omitted)
 		if err != nil {
 			return err
 		}
@@ -68,7 +78,7 @@ func expandWorkspaceInFiles(p Prepared, plan adapter.NativeProjectionPlan) error
 			return err
 		}
 		if !bytes.Equal(before, f.Content) {
-			return fmt.Errorf("%w: %s changed before path expansion", adapter.ErrDeliveryIncomplete, f.RelPath)
+			return fmt.Errorf("%w: %s changed before session rendering", adapter.ErrDeliveryIncomplete, f.RelPath)
 		}
 		if err := replaceFile(dest, body, secretFileMode(f)); err != nil {
 			return err
@@ -80,7 +90,7 @@ func expandWorkspaceInFiles(p Prepared, plan adapter.NativeProjectionPlan) error
 // CheckProjectedDelivery matched the approved plan to the registered snapshot.
 // Re-read the actual copies after expansion and Host setup. This also checks
 // files with no tokens, embedded copies and all whitespace around user text.
-func verifyExpandedDelivery(p Prepared, plan adapter.NativeProjectionPlan, args []string) error {
+func verifyExpandedDelivery(p Prepared, plan adapter.NativeProjectionPlan, args, omitted []string) error {
 	for _, f := range plan.Files {
 		// Grok also reads controls from the projection. Check their rendered
 		// bytes even though they contain no verbatim source intervals.
@@ -88,7 +98,7 @@ func verifyExpandedDelivery(p Prepared, plan adapter.NativeProjectionPlan, args 
 		if !native && len(f.Verbatim) == 0 {
 			continue
 		}
-		want, err := expandedFile(p, f)
+		want, err := expandedFile(p, f, omitted)
 		if err != nil {
 			return err
 		}

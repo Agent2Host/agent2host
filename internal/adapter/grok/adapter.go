@@ -110,7 +110,7 @@ func securityPolicy(run *space.ResolvedAgentRun, probe adapter.ProbeResult, c ad
 	gate := "stricter"
 	if adapter.ShellExecuteDeclared(run) == "always" {
 		switch probe.HostVersion {
-		case "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]", "2.0.25-test":
+		case adapter.GrokTestedBuild, "2.0.25-test":
 			gate = "equal"
 		default:
 			gate = "weaker"

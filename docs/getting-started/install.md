@@ -28,7 +28,7 @@ grok --version
 
 Agent2Host launches the host you already use. It does not install that host, choose its model, or complete its sign-in flow.
 
-For [Grok Build CLI](https://grok.com/product/build), install the CLI, confirm that `grok --version` works and run `grok` to sign in. Agent2Host looks up the executable named `grok` on `PATH`. A desktop installation or a command named `agent` alone is insufficient. Check that `a2h help` lists `grok` before trying the [Grok example](../reference/hosts-and-limits.md#grok-build-cli).
+For [Grok Build CLI](https://grok.com/product/build), install the CLI, confirm that `grok --version` works and run `grok` to sign in. Use the browser sign-in flow. Agent2Host does not pass `XAI_API_KEY` to Grok. It looks up the executable named `grok` on `PATH`. A desktop installation or a command named `agent` alone is insufficient. Check that `a2h help` lists `grok` before trying the [Grok example](../reference/hosts-and-limits.md#grok-build-cli).
 
 ## Install with Homebrew
 

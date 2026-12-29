@@ -116,9 +116,6 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 	if err := materialize(p, plans.Projection); err != nil {
 		return out.fail(ClassInfra, "materialize", err)
 	}
-	if err := expandWorkspaceInFiles(p, plans.Projection); err != nil {
-		return out.fail(ClassPreLaunch, "delivery", err)
-	}
 	if p.HostID == adapter.HostGrok {
 		if err := adapter.CheckGrokSecretNames(plans.Launch.Secrets); err != nil {
 			return out.fail(ClassPreLaunch, "secrets", err)
@@ -129,6 +126,9 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 		return out.fail(ClassPreLaunch, "secrets", err)
 	}
 	out.Omitted = sec.omitted
+	if err := renderSessionFiles(p, plans.Projection, sec.omitted); err != nil {
+		return out.fail(ClassPreLaunch, "delivery", err)
+	}
 	if err := persistSecretBaselines(p, plans.Projection); err != nil {
 		return out.fail(ClassInfra, "secrets", err)
 	}
@@ -191,10 +191,20 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 	if err := CheckWorkRootOutsideHome(p.Home, p.WorkingDir); err != nil {
 		return out.fail(ClassPreLaunch, "work_root", err)
 	}
+	if p.HostID == adapter.HostGrok {
+		// Git resolves conditional includes in the approved project. Repeat
+		// the normal session checks afterwards in case the path changed.
+		if err := adapter.VerifyGrokTrust(plans.Launch, p.WorkingDir); err != nil {
+			return out.fail(ClassPreLaunch, "session_conflict", err)
+		}
+		if err := prepareGrokGitIdentity(p, lookupEnv(opts.Getenv, "XDG_CONFIG_HOME")); err != nil {
+			return out.fail(ClassInfra, "native_home", err)
+		}
+	}
 	if err := recheckSession(p, plans, cmd, x.report.Host.Version); err != nil {
 		return out.fail(ClassPreLaunch, "session_conflict", err)
 	}
-	if err := verifyExpandedDelivery(p, plans.Projection, cmd.Args[1:]); err != nil {
+	if err := verifyExpandedDelivery(p, plans.Projection, cmd.Args[1:], sec.omitted); err != nil {
 		return out.fail(ClassPreLaunch, "delivery", err)
 	}
 	select {

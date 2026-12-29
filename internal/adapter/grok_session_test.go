@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -12,10 +13,12 @@ func TestGrokProjectConflicts(t *testing.T) {
 		".grok/skills/team/renamed/SKILL.md": "---\nname: notes\n---\n",
 		".agents/commands/notes.md":          "a command can override a Skill",
 		".grok/hooks/other.json":             "{}",
+		".cursor/cli.json":                   `{"permissions":{"deny":["Shell(git *)"]}}`,
+		".cursor/permissions.json":           `{"instructions":"More instructions"}`,
 		".grok/lsp.json":                     "{}",
 		".claude/plugins/extra/plugin.json":  "{}",
 		".grok/config.toml":                  "[permission]\nallow = [\"Bash\"]\n",
-		".claude/settings.local.json":        `{"permissions":{"allow":["Bash"]}}`,
+		".claude/settings.local.json":        `{"permissions":{"deny":["Bash"]}}`,
 		".claude/settings.json":              `{"extraKnownMarketplaces":{}}`,
 		".mcp.json":                          `{"mcpServers":{"extra":{}}}`,
 	} {
@@ -200,5 +203,113 @@ func TestGrokLoginLinkedIntoProject(t *testing.T) {
 	}
 	if err := CheckSession(PreflightInput{HostID: HostGrok, WorkRoot: project, UserHome: user}); !errors.Is(err, ErrSessionConflict) {
 		t.Errorf("login in project: %v", err)
+	}
+}
+
+func TestGrokLinkedWorktreeSettings(t *testing.T) {
+	root := t.TempDir()
+	main, linked := filepath.Join(root, "main"), filepath.Join(root, "linked")
+	if err := grokEmptyProject(main); err != nil {
+		t.Fatal(err)
+	}
+	git := filepath.Join(main, ".git/worktrees/linked")
+	put(t, filepath.Join(git, "HEAD"), "ref: refs/heads/topic\n")
+	put(t, filepath.Join(git, "commondir"), "../..\n")
+	put(t, filepath.Join(linked, ".git"), "gitdir: "+git+"\n")
+	project := filepath.Join(linked, "sub/pkg")
+	put(t, filepath.Join(project, ".cursor/cli.json"), `{"theme":"light"}`)
+	in := PreflightInput{HostID: HostGrok, WorkRoot: project}
+
+	const deny = `{"permissions":{"deny":["Bash(ls *)"]}}`
+	const ask = `{"permissions":{"ask":["Bash(git *)"]}}`
+	const ignored = `{"permissions":{"allow":["Bash(ls *)"],"ask":[],"deny":[]}}`
+	const file = ".claude/settings.local.json"
+	put(t, filepath.Join(main, "other", file), deny)
+	put(t, filepath.Join(main, "sub", ".claude/settings.json"), deny)
+	put(t, filepath.Join(main, "sub/pkg", file), ignored)
+	if err := CheckSession(in); err != nil {
+		t.Fatalf("blocked settings that Grok does not inherit: %v", err)
+	}
+	for _, tc := range []struct{ dir, value string }{
+		{"", deny}, {"sub", ask}, {"sub/pkg", deny}, {"sub", `{"permissions":null}`}, {"sub", "{"},
+	} {
+		path := filepath.Join(main, tc.dir, file)
+		put(t, path, tc.value)
+		if err := CheckSession(in); !errors.Is(err, ErrSessionConflict) || !strings.Contains(err.Error(), realDir(path)) {
+			t.Errorf("missed %s: %v", path, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestGrokCursorPolicyRecheckedAfterApproval(t *testing.T) {
+	project := t.TempDir()
+	path := filepath.Join(project, ".cursor/cli.json")
+	in := PreflightInput{HostID: HostGrok, WorkRoot: project}
+	put(t, path, `{"theme":"dark"}`)
+	if err := CheckSession(in); err != nil {
+		t.Fatal(err)
+	}
+	plans := grokLoadCheckPlans()
+	if err := TrustGrokProject(&plans, project); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`{"permissions":{"deny":["Shell(git *)"]}}`, `{"approvalMode":"auto-review"}`, `{"permissions":`} {
+		put(t, path, raw)
+		if err := CheckSession(in); !errors.Is(err, ErrSessionConflict) {
+			t.Errorf("accepted %q: %v", raw, err)
+		}
+	}
+}
+
+func TestGrokClaudeGrantSwitch(t *testing.T) {
+	project := t.TempDir()
+	in := PreflightInput{HostID: HostGrok, WorkRoot: project}
+	for _, file := range []string{"settings.local.json", "settings.json"} {
+		path := filepath.Join(project, ".claude", file)
+		for _, raw := range []string{
+			`{"permissions":{"allow":["Bash(ls *)","Edit"],"ask":[],"deny":[]}}`,
+			`{"permissions":{"defaultMode":"acceptEdits"}}`,
+			`{"defaultMode":"acceptEdits"}`,
+		} {
+			put(t, path, raw)
+			if err := CheckSession(in); err != nil {
+				t.Fatal(err)
+			}
+			off, notices, err := sessionSwitches(in)
+			if err != nil || len(off) != 1 || off[0] != GrokClaudeGrants || len(notices) != 1 {
+				t.Fatalf("missing switch or notice: %v %v %v", off, notices, err)
+			}
+			if err := CheckSwitches(in, nil); !errors.Is(err, ErrSessionConflict) {
+				t.Fatalf("accepted late grant: %v", err)
+			}
+			if err := CheckSwitches(in, off); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, raw := range []string{
+			`{"permissions":{"allow":[],"ask":["Bash"]}}`,
+			`{"permissions":{"allow":["Edit"],"deny":["Read"]}}`,
+			`{"permissions":{"allow":"Bash"}}`,
+			`{"permissions":{"allow":[null]}}`,
+			`{"permissions":{"defaultMode":"dontAsk"}}`,
+			`{"defaultMode":"bypassPermissions"}`,
+			`{"hooks":{"PreToolUse":[]}}`,
+			`{"env":{"NAME":"other"}}`,
+		} {
+			put(t, path, raw)
+			if err := CheckSession(in); !errors.Is(err, ErrSessionConflict) {
+				t.Errorf("accepted %s: %v", raw, err)
+			}
+		}
+		put(t, path, `{"theme":"dark"}`)
+		if err := CheckSession(in); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckSwitches(in, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

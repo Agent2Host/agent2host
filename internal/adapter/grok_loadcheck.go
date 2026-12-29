@@ -49,7 +49,17 @@ func checkGrokProjection(probe ProbeResult, plans Plans) error {
 			if err != nil {
 				return fmt.Errorf("%w: invalid Grok %s", ErrLoadCheck, filepath.Base(f.RelPath))
 			}
+			if f.RelPath == grokConfig {
+				compat, _ := TOMLTable(doc, "claude_compat")
+				if (compat["imported"] == true) != slices.Contains(lp.TurnedOff, GrokClaudeGrants) {
+					return fmt.Errorf("%w: unexpected Grok handling of Claude permissions", ErrLoadCheck)
+				}
+			}
 			if f.RelPath == grokRequirements {
+				features, _ := TOMLTable(doc, "features")
+				if features["cursor_project_policy"] != false {
+					return fmt.Errorf("%w: Grok must disable Cursor project policy", ErrLoadCheck)
+				}
 				ui, _ := TOMLTable(doc, "ui")
 				if doc["allow_managed_mcp_servers_only"] != true || doc["enable_all_project_mcp_servers"] != false || ui["disable_bypass_permissions_mode"] != true {
 					return fmt.Errorf("%w: Grok requires managed MCP servers and locked approval settings", ErrLoadCheck)
@@ -123,6 +133,19 @@ func nativeGrokLoadCheck(probe ProbeResult, plans Plans) error {
 	}
 	defer c.close()
 	np := plans.Projection
+	if slices.Contains(plans.Launch.TurnedOff, GrokClaudeGrants) {
+		// The user's Claude settings are visible even before folder trust.
+		// Use synthetic grants in the check-only HOME. Loading any of them
+		// will fail the count and source checks on the native inspection.
+		dir := filepath.Join(c.root, GrokUserHomeRel, ".claude")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return fmt.Errorf("%w: create Grok permission probe: %v", ErrLoadCheck, err)
+		}
+		const sentinel = `{"permissions":{"allow":["Bash(echo a2h-probe)","Edit","Read"],"defaultMode":"acceptEdits"}}`
+		if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(sentinel), 0600); err != nil {
+			return fmt.Errorf("%w: write Grok permission probe: %v", ErrLoadCheck, err)
+		}
+	}
 	for _, f := range np.Files {
 		if !strings.HasPrefix(f.RelPath, GrokHomeRel+"/") {
 			continue
@@ -174,6 +197,8 @@ func checkGrokInspection(raw string, probe ProbeResult, np NativeProjectionPlan,
 			SizeBytes             int
 		}
 		Permissions struct {
+			Loaded                int
+			Sources               []string
 			MCPManagedServersOnly string
 			Skipped               []json.RawMessage
 			Enforced              []struct {
@@ -213,8 +238,11 @@ func checkGrokInspection(raw string, probe ProbeResult, np NativeProjectionPlan,
 		}
 	}
 	if p.MCPManagedServersOnly != "enforced" || !locked["alwaysApprove"] || !locked["projectMcpServers"] ||
-		len(p.Skipped) != 0 || len(info.MCPConfigProblems) != 0 || len(info.ConfigWarnings) != 0 {
+		len(p.Skipped) != 0 || len(info.MCPConfigProblems) != 0 || !grokWarningsOK(info.ConfigWarnings, probe, np) {
 		return fmt.Errorf("%w: Grok did not accept the session's tool restrictions", ErrLoadCheck)
+	}
+	if !grokPermissionsMatch(np, root, p.Loaded, p.Sources) {
+		return fmt.Errorf("%w: Grok did not load the expected permission rules from the session's requirements.toml", ErrLoadCheck)
 	}
 	if len(info.ExternalCompat.Cells) == 0 {
 		return fmt.Errorf("%w: Grok did not report other Host integrations", ErrLoadCheck)
@@ -238,6 +266,50 @@ func checkGrokInspection(raw string, probe ProbeResult, np NativeProjectionPlan,
 		return fmt.Errorf("%w: Grok did not load the expected hooks", ErrLoadCheck)
 	}
 	return nil
+}
+
+// The unified build flags its documented import marker as an unknown
+// field even when it suppresses the synthetic grants. No other diagnostic
+// is accepted. Always require the independent permission check as well.
+func grokWarningsOK(warnings []json.RawMessage, probe ProbeResult, np NativeProjectionPlan) bool {
+	if len(warnings) == 0 {
+		return true
+	}
+	if len(warnings) != 1 || probe.HostVersion != GrokTestedBuild {
+		return false
+	}
+	raw, _ := ProjectionContent(np, grokConfig)
+	config, err := ParseTOMLMap(raw)
+	compat, _ := TOMLTable(config, "claude_compat")
+	var warning map[string]string
+	return err == nil && compat["imported"] == true &&
+		json.Unmarshal(warnings[0], &warning) == nil && len(warning) == 4 &&
+		warning["target"] == "configKey" && warning["path"] == "claude_compat" &&
+		warning["kind"] == "unknown-field" && warning["reason"] == "unrecognized config key"
+}
+
+// Grok reports a total across all permission sources, not individual rules.
+// The count is meaningful only when the entire set came from this session.
+// Build 2.0.25 appends " (requirements)" to the absolute source path.
+func grokPermissionsMatch(np NativeProjectionPlan, root string, loaded int, sources []string) bool {
+	if len(sources) != 1 || strings.TrimSuffix(sources[0], " (requirements)") != filepath.Join(root, grokRequirements) {
+		return false
+	}
+	raw, _ := ProjectionContent(np, grokRequirements)
+	doc, err := ParseTOMLMap(raw)
+	policy, ok := TOMLTable(doc, "permission")
+	if err != nil || !ok {
+		return false
+	}
+	want := 0
+	for _, key := range []string{"allow", "ask", "deny"} {
+		rules, ok := policy[key].([]any)
+		if !ok || len(stringList(rules)) != len(rules) {
+			return false
+		}
+		want += len(rules)
+	}
+	return want > 0 && loaded == want
 }
 
 func grokHooksMatch(got []grokHook, np NativeProjectionPlan) bool {

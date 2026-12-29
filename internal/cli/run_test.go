@@ -352,6 +352,7 @@ func TestCLIRunKiroEngineFollowsTheInput(t *testing.T) {
 }
 
 func TestCLIRunGrokOpensInteractiveSession(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	home, _ := registerLaunchRun(t)
 	stub := filepath.Join(t.TempDir(), "grok")
 	// Verify what reaches the executable, including the session copies.

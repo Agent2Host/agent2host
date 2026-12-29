@@ -10,6 +10,10 @@ import (
 	"strings"
 )
 
+// GrokTestedBuild is the exact build tested for command prompts and
+// the legacy Claude compatibility setting's diagnostic.
+const GrokTestedBuild = "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]"
+
 // Grok can create docs, logs and sandbox files even during inspection. Keep
 // these calls away from the user's login, configuration, and project. Don't
 // use the general help fallback here: Grok can treat "chat" as a prompt.

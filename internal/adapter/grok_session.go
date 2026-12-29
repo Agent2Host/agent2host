@@ -57,8 +57,20 @@ func checkGrokProject(in PreflightInput) error {
 			return fmt.Errorf("%w: choose a project separate from the Grok installation and saved login", ErrSessionConflict)
 		}
 	}
+	worktree := dirs[len(dirs)-1]
 	for _, dir := range dirs {
-		for _, rel := range []string{".grok/lsp.json", ".grok/hooks", ".grok/plugins", ".claude/plugins"} {
+		if trust != worktree {
+			// Grok imports ask and deny rules at the same relative levels
+			// of the main checkout, not its entire project configuration.
+			rel, err := filepath.Rel(worktree, dir)
+			if err != nil || !filepath.IsLocal(rel) {
+				return grokProjectConflict(dir)
+			}
+			if err := checkGrokMainSettings(filepath.Join(trust, rel, ".claude", "settings.local.json")); err != nil {
+				return err
+			}
+		}
+		for _, rel := range []string{".grok/lsp.json", ".grok/hooks", ".grok/plugins", ".claude/plugins", ".cursor/permissions.json"} {
 			path := filepath.Join(dir, rel)
 			st, err := os.Stat(path)
 			if os.IsNotExist(err) {
@@ -71,30 +83,31 @@ func checkGrokProject(in PreflightInput) error {
 			}
 			return grokProjectConflict(path)
 		}
-		for _, rel := range []string{".grok/config.toml", ".mcp.json", ".claude/settings.json", ".claude/settings.local.json"} {
+		for _, rel := range []string{".grok/config.toml", ".mcp.json", ".cursor/cli.json", ".claude/settings.json", ".claude/settings.local.json"} {
 			path := filepath.Join(dir, rel)
-			st, err := os.Stat(path)
-			if os.IsNotExist(err) {
+			doc, err := grokProjectSettings(path)
+			if err != nil {
+				return err
+			}
+			if rel == ".cursor/cli.json" {
+				// Do not silently discard a project's Cursor policy. Ordinary
+				// preferences in this file do not affect the session.
+				for _, key := range []string{"permissions", "approvalMode"} {
+					if _, present := doc[key]; present {
+						return grokProjectConflict(path)
+					}
+				}
 				continue
 			}
-			if err != nil || !st.Mode().IsRegular() || st.Size() > maxHostFile {
-				return grokProjectConflict(path)
+			if strings.HasPrefix(rel, ".claude/") {
+				// Only grants can be ignored. In particular, do not remove
+				// a project's requests for stricter approval or its hooks.
+				if !grokClaudeSettingsSafe(doc) {
+					return grokProjectConflict(path)
+				}
+				delete(doc, "permissions")
 			}
-			raw := hostFileHead(path)
-			if int64(len(raw)) != st.Size() {
-				return grokProjectConflict(path)
-			}
-			var doc map[string]any
-			if strings.HasSuffix(rel, ".toml") {
-				doc, err = ParseTOMLMap(raw)
-			} else {
-				err = json.Unmarshal(raw, &doc)
-			}
-			if err != nil {
-				return grokProjectConflict(path)
-			}
-			// Grok still merges Claude permission settings with compatibility
-			// imports off. The MCP allowlist matches command lines, so another
+			// The MCP allowlist matches command lines, so another
 			// entry can reuse a permitted command with a different environment.
 			for _, key := range []string{"mcp_servers", "mcpServers", "permission", "permissions", "env", "plugins", "enabledPlugins", "extraKnownMarketplaces"} {
 				if _, present := doc[key]; present {
@@ -102,9 +115,111 @@ func checkGrokProject(in PreflightInput) error {
 				}
 			}
 		}
-		for _, vendor := range []string{".grok", ".agents"} {
+		for _, vendor := range []string{".grok", ".agents", ".claude", ".cursor"} {
 			if err := checkGrokSkills(filepath.Join(dir, vendor), in.SkillIDs); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Missing settings add no rules. A partial or unparseable file cannot
+// establish that the effective policy will match the one we inspected.
+func grokProjectSettings(path string) (map[string]any, error) {
+	st, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxHostFile {
+		return nil, grokProjectConflict(path)
+	}
+	raw := hostFileHead(path)
+	if int64(len(raw)) != st.Size() {
+		return nil, grokProjectConflict(path)
+	}
+	var doc map[string]any
+	if strings.HasSuffix(path, ".toml") {
+		doc, err = ParseTOMLMap(raw)
+	} else {
+		err = json.Unmarshal(raw, &doc)
+	}
+	if err != nil || doc == nil {
+		return nil, grokProjectConflict(path)
+	}
+	return doc, nil
+}
+
+// GrokClaudeGrants identifies the project permissions to switch off in
+// this run. The plan digest covers the switch and its config.toml setting.
+const GrokClaudeGrants = "Claude project grants"
+
+func grokClaudeSwitches(in PreflightInput) (off, notices []string, err error) {
+	dirs, _ := grokProjectScope(in.WorkRoot)
+	for _, dir := range dirs {
+		for _, name := range []string{"settings.json", "settings.local.json"} {
+			doc, err := grokProjectSettings(filepath.Join(dir, ".claude", name))
+			if err != nil {
+				return nil, nil, err
+			}
+			if doc["permissions"] != nil || doc["defaultMode"] != nil {
+				return []string{GrokClaudeGrants}, []string{"Grok will ignore Claude Code's project allow rules and approval mode for this session."}, nil
+			}
+		}
+	}
+	return nil, nil, nil
+}
+
+func grokClaudeSettingsSafe(doc map[string]any) bool {
+	if _, ok := doc["hooks"]; ok {
+		return false
+	}
+	raw, exists := doc["permissions"]
+	permissions, ok := raw.(map[string]any)
+	if exists && !ok {
+		return false
+	}
+	for _, section := range []map[string]any{doc, permissions} {
+		if mode, exists := section["defaultMode"]; exists && mode != "default" && mode != "acceptEdits" {
+			return false
+		}
+	}
+	for key, value := range permissions {
+		switch key {
+		case "defaultMode":
+		case "allow":
+			list, ok := value.([]any)
+			if !ok || len(stringList(list)) != len(list) {
+				return false
+			}
+		case "deny", "ask":
+			if list, ok := value.([]any); !ok || len(list) != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func checkGrokMainSettings(path string) error {
+	doc, err := grokProjectSettings(path)
+	if err != nil {
+		return err
+	}
+	raw, present := doc["permissions"]
+	if !present {
+		return nil
+	}
+	permissions, ok := raw.(map[string]any)
+	if !ok {
+		return grokProjectConflict(path)
+	}
+	for _, key := range []string{"ask", "deny"} {
+		if value, exists := permissions[key]; exists {
+			if rules, ok := value.([]any); !ok || len(rules) > 0 {
+				return grokProjectConflict(path)
 			}
 		}
 	}
@@ -136,42 +251,7 @@ func grokPathsOverlap(a, b string) bool {
 }
 
 func grokProjectConflict(path string) error {
-	return fmt.Errorf("%w: Grok could load extra programs or change this Agent's permissions from %s; use a project folder without that configuration", ErrSessionConflict, path)
-}
-
-// Grok discovers nested SKILL.md files and also treats commands/*.md as
-// Skills. A declared name wins over the file or directory name.
-func checkGrokSkills(root string, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	check := func(file, fallback string) error {
-		name := declaredName(file)
-		if name == "" {
-			name = fallback
-		}
-		if slices.Contains(ids, name) {
-			return nameConflict(HostGrok, "Skill", name, file)
-		}
-		return nil
-	}
-	for _, file := range hostFiles(filepath.Join(root, "skills"), map[string]bool{}) {
-		if strings.EqualFold(filepath.Base(file), "SKILL.md") {
-			if err := check(file, filepath.Base(filepath.Dir(file))); err != nil {
-				return err
-			}
-		}
-	}
-	dir := filepath.Join(root, "commands")
-	entries, _ := os.ReadDir(dir)
-	for _, entry := range entries {
-		if ext := filepath.Ext(entry.Name()); !entry.IsDir() && strings.EqualFold(ext, ".md") {
-			if err := check(filepath.Join(dir, entry.Name()), strings.TrimSuffix(entry.Name(), ext)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return fmt.Errorf("%w: Grok could load project instructions, programs or permissions from %s. Choose a project without that configuration", ErrSessionConflict, path)
 }
 
 // GrokTrustRoot identifies the scope of Grok's folder-trust prompt. Linked

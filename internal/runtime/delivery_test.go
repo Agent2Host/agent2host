@@ -66,11 +66,11 @@ func TestExpandedSnapshotDelivery(t *testing.T) {
 			if err := materialize(p, plan); err != nil {
 				t.Fatal(err)
 			}
-			if err := expandWorkspaceInFiles(p, plan); err != nil {
+			if err := renderSessionFiles(p, plan, nil); err != nil {
 				t.Fatal(err)
 			}
 			args := expandPlanArgs(p, lp, lp.Args)
-			if err := verifyExpandedDelivery(p, plan, args); err != nil {
+			if err := verifyExpandedDelivery(p, plan, args, nil); err != nil {
 				t.Fatal(err)
 			}
 			var seen = map[string]bool{}
@@ -118,7 +118,7 @@ func TestExpandedSnapshotDelivery(t *testing.T) {
 				if err := os.WriteFile(dest, changed, 0600); err != nil {
 					t.Fatal(err)
 				}
-				if err := verifyExpandedDelivery(p, plan, args); !errors.Is(err, adapter.ErrDeliveryIncomplete) {
+				if err := verifyExpandedDelivery(p, plan, args, nil); !errors.Is(err, adapter.ErrDeliveryIncomplete) {
 					t.Fatalf("accepted altered %s: %v", f.RelPath, err)
 				}
 				if err := os.WriteFile(dest, raw, 0600); err != nil {
@@ -134,7 +134,7 @@ func TestExpandedSnapshotDelivery(t *testing.T) {
 						args[i] = strings.Replace(a, "$A2H_HOME", "changed", 1)
 					}
 				}
-				if err := verifyExpandedDelivery(p, plan, args); !errors.Is(err, adapter.ErrDeliveryIncomplete) {
+				if err := verifyExpandedDelivery(p, plan, args, nil); !errors.Is(err, adapter.ErrDeliveryIncomplete) {
 					t.Fatalf("accepted altered CLI override: %v", err)
 				}
 			}
@@ -159,7 +159,7 @@ func TestExecuteRejectsChangedSnapshotBeforeLaunch(t *testing.T) {
 		OnHostStarting: func() { started = true },
 		Getenv: func(name string) string {
 			if name == "TEST_BINDING" {
-				// Simulate a changed copy during credential binding, after expansion.
+				// Simulate a changed copy during credential binding, before rendering.
 				if err := os.WriteFile(filepath.Join(p.Workspace, key), []byte("reference"), 0600); err != nil {
 					t.Fatal(err)
 				}

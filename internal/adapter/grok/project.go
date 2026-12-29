@@ -112,7 +112,7 @@ func (h *host) Project(run *space.ResolvedAgentRun, probe adapter.ProbeResult, r
 		}
 	}
 	files := sessionFiles(run, report)
-	config, err := controlFiles(run, report)
+	config, err := controlFiles(run, report, pctx.TurnedOff)
 	if err != nil {
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, err
 	}

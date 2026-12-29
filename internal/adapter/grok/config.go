@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/agent2host/agent2host/internal/adapter"
@@ -95,7 +96,7 @@ func requirements(run *space.ResolvedAgentRun, report compatibility.Report) ([]b
 		for _, v := range srv.Environment {
 			name := v.ValueFrom.Environment
 			if !seen[name] {
-				b.WriteString("env." + adapter.QuoteTOMLString(name) + " = " + adapter.QuoteTOMLString(adapter.HostEnvInterpolation(name)) + "\n")
+				b.WriteString(envAssignment(name))
 				seen[name] = true
 			}
 		}
@@ -117,7 +118,8 @@ func requirements(run *space.ResolvedAgentRun, report compatibility.Report) ([]b
 	}
 	b.WriteString("\n" + requirementsTOML)
 	fmt.Fprintf(&b, "extends = %q\nworkspace_write = %t\nrestrict_network = %t\n", base, write, offline)
-	b.WriteString("\n[features]\nactive_agent_messages = false\nshared_daemon = false\ncloud_agents = false\nask_local_reads = false\nproc_protection = true\n")
+	// Cursor project policy is independent of the compat.cursor imports.
+	b.WriteString("\n[features]\ncursor_project_policy = false\nactive_agent_messages = false\nshared_daemon = false\ncloud_agents = false\nask_local_reads = false\nproc_protection = true\n")
 	if offline {
 		b.WriteString("web_fetch = false\n")
 	}
@@ -160,7 +162,7 @@ func hookConfig(run *space.ResolvedAgentRun, report compatibility.Report, tools 
 	return json.Marshal(map[string]any{"hooks": groups})
 }
 
-func controlFiles(run *space.ResolvedAgentRun, report compatibility.Report) ([]adapter.ProjectionFile, error) {
+func controlFiles(run *space.ResolvedAgentRun, report compatibility.Report, off []string) ([]adapter.ProjectionFile, error) {
 	policy, tools, err := requirements(run, report)
 	if err != nil {
 		return nil, err
@@ -169,8 +171,14 @@ func controlFiles(run *space.ResolvedAgentRun, report compatibility.Report) ([]a
 	if err != nil {
 		return nil, err
 	}
+	config := configTOML
+	if slices.Contains(off, adapter.GrokClaudeGrants) {
+		// The switch is local to this disposable home. Never run an
+		// import, copy Claude grants or edit the user's project settings.
+		config += "\n[claude_compat]\nimported = true\n"
+	}
 	files := []adapter.ProjectionFile{
-		{Class: adapter.DestProjection, RelPath: ConfigRel, Content: []byte(configTOML), FromContent: "adapter:grok-config"},
+		{Class: adapter.DestProjection, RelPath: ConfigRel, Content: []byte(config), FromContent: "adapter:grok-config"},
 		{Class: adapter.DestProjection, RelPath: RequirementsRel, Content: policy, FromContent: "adapter:grok-policy"},
 	}
 	if len(hooks) > 0 {

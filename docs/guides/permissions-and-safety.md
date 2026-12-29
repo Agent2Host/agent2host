@@ -146,7 +146,7 @@ Example:
 
 `always` is the strictest request. If a host cannot guarantee a separate confirmation before every shell execution, `check` refuses that host rather than weakening the request silently. Codex is such a host: it has no setting that asks before every command. On Claude Code, a `PermissionRequest` hook in your settings or the project can answer the question for you, so `check` refuses an `always` Agent while there is such a hook and names the file. A plugin with such a hook is turned off for the session. `never` removes the Agent2Host requirement; a host or organization policy may still ask more often.
 
-Grok Build CLI supports `always` only on the specific build tested for per-command prompts. Check the full output of `grok --version` against `grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]`. Agent2Host refuses `always` on other builds. With `never`, Grok can still request approval under its own rules.
+Grok Build CLI supports `always` only on the specific build tested for per-command prompts. Check the full output of `grok --version` against `grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]`. Agent2Host refuses `always` on other builds. Agent2Host asks Grok to confirm shell commands in all three modes, including `on_boundary` and `never`. A command blocked by a permission rule can be rejected without prompting. Grok can also ask before editing a file.
 
 ## Sandbox requirement
 

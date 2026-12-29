@@ -121,6 +121,7 @@ func TestSession(t *testing.T) {
 	if doc["allow_managed_mcp_servers_only"] != true || doc["enable_all_project_mcp_servers"] != false ||
 		doc["allowed_mcp_servers"] == nil || len(doc["allowed_mcp_servers"].([]any)) != 0 ||
 		table(t, doc, "ui")["disable_bypass_permissions_mode"] != true ||
+		table(t, doc, "features")["cursor_project_policy"] != false ||
 		table(t, doc, "workflows")["enabled"] != false || table(t, doc, "session")["load_envrc"] != false {
 		t.Fatalf("missing isolation controls: %v", doc)
 	}
