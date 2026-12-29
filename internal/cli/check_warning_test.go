@@ -16,19 +16,18 @@ func TestCLICheckUnverifiedVersionWarningHasReason(t *testing.T) {
 	if cli.Main([]string{"a2h", "--home", home, "register", src}, &out, &errb) != 0 {
 		t.Fatalf("register %s", errb.String())
 	}
-	restore := cli.SetCheckHostsForTest(committed.New(
-		stubHostPath,
-		func(string) (string, error) { return "9.9.9", nil },
-	))
+	restore := cli.SetCheckHostsForTest(startupFixture(t, "codex", "codex-cli 9.9.9").Registry)
 	defer restore()
 	out.Reset()
 	errb.Reset()
-	_ = cli.Main([]string{"a2h", "--home", home, "check", "dev-studio/release-notes", "--host", "claude-code", "--project", t.TempDir()}, &out, &errb)
+	if code := cli.Main([]string{"a2h", "--home", home, "check", "dev-studio/release-notes", "--host", "codex", "--project", t.TempDir()}, &out, &errb); code != cli.ExitOK {
+		t.Fatalf("check exit %d, %s", code, errb.String())
+	}
 	text := errb.String()
 	if !strings.Contains(text, "9.9.9") {
 		t.Fatalf("missing version in warning: %s", text)
 	}
-	if !strings.Contains(text, "2.1.") {
+	if !strings.Contains(text, "0.180.") {
 		t.Fatalf("unverified version warning must name the verified family: %s", text)
 	}
 }

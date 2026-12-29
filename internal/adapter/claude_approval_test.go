@@ -59,7 +59,7 @@ func assertApprovalHook(t *testing.T, in PreflightInput, path string, found bool
 	if err := CheckSession(in); err != nil {
 		t.Errorf("an Agent that may be approved in other ways must start: %v", err)
 	}
-	_, notices, err := sessionSwitches(in)
+	_, notices, _, err := sessionSwitches(in)
 	if got := strings.Contains(strings.Join(notices, "\n"), path); got != found || err != nil {
 		t.Errorf("notice %q, want one: %v (%v)", notices, found, err)
 	}
@@ -83,4 +83,33 @@ func TestClaudeApprovalHookOfTheMainCheckout(t *testing.T) {
 	put(t, path, approvalHook)
 	in := PreflightInput{HostID: HostClaudeCode, Executable: fakeClaude(t, "[]"), WorkRoot: filepath.Join(dir, "linked", "sub"), UserHome: filepath.Join(dir, "home")}
 	assertApprovalHook(t, in, path, true)
+}
+
+func TestClaudeApprovalSourcesRecheckedTogether(t *testing.T) {
+	root := realDir(t.TempDir())
+	in := PreflightInput{HostID: HostClaudeCode, UserHome: filepath.Join(root, "home"), WorkRoot: filepath.Join(root, "repo"), Executable: fakeClaude(t, "[]")}
+	put(t, filepath.Join(in.WorkRoot, ".git", "HEAD"), "ref: refs/heads/main\n")
+	put(t, filepath.Join(in.UserHome, ".claude", "settings.json"), approvalHook)
+	plan := func() LaunchPlan {
+		t.Helper()
+		off, notices, id, err := sessionSwitches(in)
+		if err != nil || id == "" || len(notices) != 1 {
+			t.Fatalf("one notice expected: %v %v", notices, err)
+		}
+		return LaunchPlan{TurnedOff: off, Risks: SessionRisks{ApprovalHooks: id}}
+	}
+	first := plan()
+	if err := CheckSwitches(in, first); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(in.WorkRoot, ".claude", "settings.json")
+	put(t, second, approvalHook)
+	if err := CheckSwitches(in, first); !errors.Is(err, ErrSessionConflict) {
+		t.Fatalf("new source not blocked: %v", err)
+	}
+	both := plan()
+	put(t, second, strings.Replace(approvalHook, "true", "changed", 1))
+	if err := CheckSwitches(in, both); !errors.Is(err, ErrSessionConflict) {
+		t.Fatalf("changed source not blocked: %v", err)
+	}
 }

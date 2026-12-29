@@ -12,7 +12,8 @@ import (
 )
 
 func printHostLimitNotices(b *strings.Builder, host string, run *space.ResolvedAgentRun, r compatibility.Report) {
-	startupReview{limits: hostLimitNotices(host, run, r)}.print(b)
+	r.Host.ID = host
+	startupReview{limits: hostLimitNotices(host, run, r, adapter.SessionRisksFor(run, r))}.print(b)
 }
 
 func TestHostLimitNotices(t *testing.T) {
@@ -103,7 +104,8 @@ func TestHostSpecificNotices(t *testing.T) {
 	}
 	b.Reset()
 	printHostLimitNotices(&b, adapter.HostGrok, run, report)
-	if !strings.Contains(b.String(), "Grok requires folder trust") {
+	report.Host.ID = adapter.HostGrok
+	if !strings.Contains(grokTrustNote(run, report), "trust to run Agent hooks") || strings.Contains(b.String(), "trust") {
 		t.Errorf("missing folder trust notice: %q", b.String())
 	}
 	if got := strings.Contains(b.String(), "ignore proxy settings"); got != (runtime.GOOS == "darwin") {
@@ -112,13 +114,13 @@ func TestHostSpecificNotices(t *testing.T) {
 	b.Reset()
 	report.Capabilities.Hooks.Items[0].Disposition = "omit"
 	printHostLimitNotices(&b, adapter.HostGrok, run, report)
-	if strings.Contains(b.String(), "folder trust") {
+	if grokTrustNote(run, report) != "" {
 		t.Errorf("unexpected notice for omitted hook: %q", b.String())
 	}
 	b.Reset()
 	run.MCPServers = map[string]space.ResolvedMCP{"kit": {Tools: []space.ResolvedTool{{Name: "check"}}}}
 	printHostLimitNotices(&b, adapter.HostGrok, run, report)
-	if !strings.Contains(b.String(), "folder trust") {
+	if note := grokTrustNote(run, report); !strings.Contains(note, "tools") || strings.Contains(note, "hooks") || strings.Contains(b.String(), "trust") {
 		t.Errorf("missing notice for MCP guard: %q", b.String())
 	}
 }

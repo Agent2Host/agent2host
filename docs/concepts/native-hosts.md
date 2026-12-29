@@ -27,11 +27,11 @@ Run `check` before `run`:
 a2h check system-id/agent-id --host kiro
 ```
 
-The result is one of:
+The compatibility report describes the host. Agent2Host also checks the settings for this session.
 
 | Result | What Agent2Host does |
 | --- | --- |
-| Allowed | Lets the session start. |
+| Allowed | The Agent is compatible. Local settings can still require confirmation. |
 | Allowed with warnings | Shows the limits to review before starting. Non-interactive runs require `--accept-warnings`. |
 | Refused | Does not start the host. |
 
@@ -39,6 +39,6 @@ The result is one of:
 
 For example, a host can load the Agent's instructions through session rules or ask for approval more often than the Agent requires. If these are the only differences, a regular terminal run skips the extra startup question. The host still handles tool approvals.
 
-If the Agent asks to block network access and the host cannot guarantee that, Agent2Host asks you to decide whether to continue. See the [CLI reference](../reference/cli.md#run) for confirmation rules in scripts and JSON mode.
+Agent2Host asks once about the limits for this run. These can include incomplete network restrictions, shared tool credentials or existing hooks that may approve commands. Grok asks separately for project trust when needed. See the [CLI reference](../reference/cli.md#run) for confirmation rules in scripts and JSON mode.
 
 The specific limits and verified Host-version ranges for this alpha are listed in [Supported hosts and limitations](../reference/hosts-and-limits.md).

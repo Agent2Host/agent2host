@@ -115,7 +115,7 @@ func TestRenderRunAuthorizationFailure(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("refuse must not write a session line: %q", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "Kiro cannot start this Agent with the requested settings.") {
+	if stderr.String() != "Not started. Kiro cannot start this Agent with the requested settings.\n" {
 		t.Fatalf("refuse message missing: %q", stderr.String())
 	}
 	if strings.Contains(stderr.String(), "Details:") {
@@ -175,13 +175,13 @@ func TestSharedCredentialNotice(t *testing.T) {
 	report := compatibility.Report{Host: compatibility.HostRef{ID: adapter.HostCodex}}
 	report.Security.SecretIsolation.Items = []compatibility.SecretIsolationItem{{Consumer: "/mcp_servers/example", Target: "PRIVATE_NAME", Scope: "agent", Enforcement: "unknown"}}
 	var w bytes.Buffer
-	reviewStartup(nil, report, nil).print(&w)
+	reviewStartup(nil, report, nil, adapter.SessionRisksFor(nil, report)).print(&w)
 	if strings.Contains(w.String(), "PRIVATE_NAME") || !strings.Contains(w.String(), "shared with the host process") {
 		t.Fatal(w.String())
 	}
 	w.Reset()
 	report.Capabilities.MCP.Items = []compatibility.MCPItem{{ServerID: "example", Disposition: "omit"}}
-	reviewStartup(nil, report, nil).print(&w)
+	reviewStartup(nil, report, nil, adapter.SessionRisksFor(nil, report)).print(&w)
 	if w.Len() != 0 {
 		t.Fatal(w.String())
 	}

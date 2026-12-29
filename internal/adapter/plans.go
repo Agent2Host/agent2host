@@ -157,6 +157,8 @@ type LaunchPlan struct {
 	// scope to this run. Both are empty until the separate trust prompt.
 	GrokProject   string `json:"grok_project,omitempty"`
 	GrokTrustRoot string `json:"grok_trust_root,omitempty"`
+	// SessionRisks binds local consent to the same plans the runtime checks.
+	Risks SessionRisks `json:"session_risks"`
 	// TurnedOff tells the same check what the session already turns off.
 	TurnedOff []string `json:"turned_off,omitempty"`
 }

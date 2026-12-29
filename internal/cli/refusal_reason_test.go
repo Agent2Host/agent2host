@@ -58,7 +58,7 @@ func TestCLIRunRefusalExplainsReason(t *testing.T) {
 	if !strings.Contains(errb.String(), "Kiro") {
 		t.Fatalf("missing refuse header: %s", errb.String())
 	}
-	if strings.Count(errb.String(), "Kiro cannot provide the required sandbox") != 1 {
+	if strings.Count(errb.String(), "Not started. Kiro cannot provide the required sandbox") != 1 {
 		t.Fatalf("run refusal must explain the requirement: %s", errb.String())
 	}
 }
@@ -125,4 +125,20 @@ func TestCLICodexHookNeedsTrustAndConfirmation(t *testing.T) {
 		}
 	}
 	assertNoRunDirs(t, home)
+}
+
+func TestRefusedHostSkipsSecondaryVersionWarning(t *testing.T) {
+	home, restore := registerOfficialCLI(t, "ops-desk")
+	defer restore()
+	opts := startupFixture(t, "antigravity-cli", "Antigravity CLI 1.6.4")
+	t.Cleanup(cli.SetCheckHostsForTest(opts.Registry))
+	for _, cmd := range []string{"check", "run"} {
+		var out, errb bytes.Buffer
+		code := cli.Main([]string{"a2h", "--home", home, cmd, "ops-desk/deploy-guard", "--host", opts.Host, "--project", opts.Pctx.SessionWorkRoot}, &out, &errb)
+		got := out.String() + errb.String()
+		if code != cli.ExitRefused || strings.Contains(got, "unverified") || strings.Contains(got, "[y/N]") ||
+			strings.Count(got, "cannot verify the required sandbox") != 1 || (cmd == "run") != strings.Contains(got, "Not started.") {
+			t.Errorf("%s exit %d: %s", cmd, code, got)
+		}
+	}
 }

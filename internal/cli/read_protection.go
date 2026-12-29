@@ -59,7 +59,7 @@ func printStartQuestionNotice(w io.Writer, hostID string, terminal bool, report 
 
 // hostLimitNotices explains known gaps and extra restrictions before
 // the user decides whether to start a session.
-func hostLimitNotices(hostID string, run *space.ResolvedAgentRun, report compatibility.Report) []string {
+func hostLimitNotices(hostID string, run *space.ResolvedAgentRun, report compatibility.Report, risks adapter.SessionRisks) []string {
 	if run == nil || report.Decision == "refused" {
 		return nil
 	}
@@ -67,7 +67,7 @@ func hostLimitNotices(hostID string, run *space.ResolvedAgentRun, report compati
 	add := func(line string) { lines = append(lines, line) }
 	// Kiro CLI 3.x has a sandbox file, 2.x has none.
 	noSandbox := hostID == adapter.HostKiro && report.Security.Sandbox.Support == "unsupported"
-	if noSandbox && adapter.ShellExecuteDeclared(run) == "never" {
+	if risks.KiroShell {
 		switch {
 		case !adapter.FSReadAllowed(run):
 			add("Kiro commands can still read and change files without asking, despite the file restrictions.")
@@ -90,13 +90,6 @@ func hostLimitNotices(hostID string, run *space.ResolvedAgentRun, report compati
 			add("This Agent requests no network access. Some tools may still connect.")
 		}
 	}
-	if hostID == adapter.HostGrok {
-		// A session with MCP tools has a PreToolUse guard, even if the
-		// Agent did not declare any hooks of its own.
-		if len(adapter.IncludedHookBindings(hostID, run, report)) > 0 || len(adapter.IncludedMCPServerIDs(run, report)) > 0 {
-			add("Grok requires folder trust to run Agent hooks.")
-		}
-	}
 	if hostID == adapter.HostCodex {
 		if hooks := adapter.IncludedHookBindings(hostID, run, report); len(hooks) > 0 {
 			msg := "In Codex, open /hooks and trust the Agent hooks to enable them."
@@ -116,4 +109,23 @@ func hostLimitNotices(hostID string, run *space.ResolvedAgentRun, report compati
 		add("The terminal sandbox may still block network access for commands.")
 	}
 	return lines
+}
+
+// Trust is mandatory and separately bound to the project. Its purpose
+// belongs with that question, not among the limits the user may accept.
+func grokTrustNote(run *space.ResolvedAgentRun, report compatibility.Report) string {
+	if run == nil || report.Host.ID != adapter.HostGrok || report.Decision == "refused" {
+		return ""
+	}
+	hooks := len(adapter.IncludedHookBindings(adapter.HostGrok, run, report)) > 0
+	tools := len(adapter.IncludedMCPServerIDs(run, report)) > 0
+	switch {
+	case hooks && tools:
+		return "Grok needs project trust to run Agent hooks and limit access to tools."
+	case hooks:
+		return "Grok needs project trust to run Agent hooks."
+	case tools:
+		return "Grok needs project trust to limit access to the Agent's tools."
+	}
+	return ""
 }

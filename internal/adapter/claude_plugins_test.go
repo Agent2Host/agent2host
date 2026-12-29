@@ -78,7 +78,7 @@ func TestClaudePluginsAreTurnedOff(t *testing.T) {
 		if err := CheckSession(in); err != nil {
 			t.Errorf("%s: a plugin must not stop the session, it is turned off: %v", tc.name, err)
 		}
-		off, notices, err := sessionSwitches(in)
+		off, notices, approval, err := sessionSwitches(in)
 		if tc.refuse != "" {
 			if !errors.Is(err, ErrSessionConflict) || !strings.Contains(err.Error(), tc.refuse) {
 				t.Errorf("%s: got %v", tc.name, err)
@@ -89,10 +89,12 @@ func TestClaudePluginsAreTurnedOff(t *testing.T) {
 		if err != nil || !slices.Equal(off, tc.off) || (text == "") != (tc.notice == "") || !strings.Contains(text, tc.notice) {
 			t.Errorf("%s: off %v, notices %q, %v", tc.name, off, notices, err)
 		}
-		if err := CheckSwitches(in, tc.off); err != nil {
+		plan := LaunchPlan{TurnedOff: tc.off, Risks: SessionRisks{ApprovalHooks: approval}}
+		if err := CheckSwitches(in, plan); err != nil {
 			t.Errorf("%s: nothing has changed: %v", tc.name, err)
 		}
-		if err := CheckSwitches(in, []string{"another"}); len(tc.off) > 0 && (!errors.Is(err, ErrSessionConflict) || !strings.Contains(err.Error(), "x@shop was added")) {
+		plan.TurnedOff = []string{"another"}
+		if err := CheckSwitches(in, plan); len(tc.off) > 0 && (!errors.Is(err, ErrSessionConflict) || !strings.Contains(err.Error(), "x@shop was added")) {
 			t.Errorf("%s: a plugin that came later must stop the start, got %v", tc.name, err)
 		}
 	}
@@ -117,12 +119,12 @@ func TestClaudePluginsOfTheProject(t *testing.T) {
 		Executable: fakeClaude(t, `[{"id":"(suppressed)@skills-dir","enabled":false,"installPath":""},{"id":"first@skills-dir","enabled":true,"installPath":"`+filepath.Join(dir, "repo/work/.claude/skills/one")+`"}]`),
 	}
 	want := []string{"first@skills-dir", "two@skills-dir", "third@skills-dir"}
-	off, notices, err := sessionSwitches(in)
+	off, notices, _, err := sessionSwitches(in)
 	if err != nil || !StringSetEqual(off, want) || len(notices) != 2 || strings.Contains(notices[0], "first@skills-dir, first") || !strings.Contains(notices[1], "skills/four/hooks/hooks.json") {
 		t.Fatalf("off %v, notices %q, %v", off, notices, err)
 	}
 	in.AskEveryCommand = true
-	if off, notices, err = sessionSwitches(in); err != nil || !StringSetEqual(off, append(want, "approves@skills-dir")) || len(notices) != 1 {
+	if off, notices, _, err = sessionSwitches(in); err != nil || !StringSetEqual(off, append(want, "approves@skills-dir")) || len(notices) != 1 {
 		t.Fatalf("off %v, notices %q, %v", off, notices, err)
 	}
 }

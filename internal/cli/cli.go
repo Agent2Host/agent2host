@@ -232,6 +232,7 @@ Use --verbose for the host version, compatibility details and planned files.
 Starts the host in the work root declared by the Agent System.
 --project is only valid when work_root.mode is invocation.
 Use --verbose for compatibility and session details.
+--accept-warnings accepts session limits for this run. It cannot override a refusal.
 
 Grok requires an interactive terminal and separate project trust for each run.
 --trust-grok-project grants that trust for this session only (--host grok).
@@ -612,7 +613,7 @@ func cmdCheck(home string, f parsed, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return exitProject(err)
 	}
-	review := reviewStartup(run, out.Report, out.Notices)
+	review := reviewStartup(run, out.Report, out.Notices, out.Risks)
 	if f.jsonOut {
 		if code := writeJSON(stdout, stderr, out.Report); code != ExitOK {
 			return code
@@ -621,7 +622,7 @@ func cmdCheck(home string, f parsed, stdout, stderr io.Writer) int {
 		action := "Ready to run"
 		if out.Report.Decision == "refused" {
 			action = "Cannot run"
-		} else if out.Report.Decision == "allowed_with_warnings" && !review.routine {
+		} else if review.needsReview {
 			action = "Review limits before running"
 		}
 		fmt.Fprintf(stdout, "%s %s in %s.\n", action, target, hostDisplayName(host))
@@ -638,8 +639,13 @@ func cmdCheck(home string, f parsed, stdout, stderr io.Writer) int {
 	} else {
 		printRunReadNotice(stderr, f.requireStrictRead, host, out.Report, pctx)
 	}
-	printUnverifiedVersionWarning(stderr, host, out.Report.Host.Version, f.verbose)
+	if out.Report.Decision != "refused" {
+		printUnverifiedVersionWarning(stderr, host, out.Report.Host.Version, f.verbose)
+	}
 	review.print(stderr)
+	if note := grokTrustNote(run, out.Report); note != "" {
+		fmt.Fprintln(stderr, note)
+	}
 	if out.Report.Decision == "refused" {
 		strict := f.requireStrictRead && !adapter.StrictReadEnforced(host, pctx)
 		// Detailed output already includes the strict-read explanation.

@@ -12,6 +12,7 @@ var ErrNilRun = errors.New("adapter: nil ResolvedAgentRun")
 
 // Outcome is Select → Probe → Assess → Evaluate → (optional) Project.
 type Outcome struct {
+	Risks        SessionRisks
 	Report       compatibility.Report
 	Plans        *Plans
 	Probe        ProbeResult
@@ -22,6 +23,7 @@ type Outcome struct {
 // Evaluation is the pipeline stopped before Project. Execute-bound
 // callers apply warning policy, then Project.
 type Evaluation struct {
+	Risks   SessionRisks
 	Adapter HostAdapter
 	Probe   ProbeResult
 	Report  compatibility.Report
@@ -79,7 +81,7 @@ func EvaluatePipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun,
 	}
 	report := compatibility.Evaluate(env, req, assess)
 	report = ApplyRunPolicy(report, probe, hostID, pctx, policy)
-	ev := Evaluation{Adapter: a, Probe: probe, Report: report, Intent: intent}
+	ev := Evaluation{Adapter: a, Probe: probe, Report: report, Intent: intent, Risks: SessionRisksFor(run, report)}
 	if probe.Found {
 		ev.RefuseReason, ev.Notices = nameNotes(hostID, run, report)
 	}
@@ -93,7 +95,7 @@ func EvaluatePipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun,
 	ev.ForeignMCP, err = SessionPreflight(in)
 	var notices []string
 	if err == nil {
-		ev.TurnedOff, notices, err = sessionSwitches(in)
+		ev.TurnedOff, notices, ev.Risks.ApprovalHooks, err = sessionSwitches(in)
 	}
 	if errors.Is(err, ErrSessionConflict) {
 		ev.Report.Decision = "refused"
@@ -133,6 +135,7 @@ func (e Evaluation) Project(run *space.ResolvedAgentRun, pctx ProjectionContext)
 	if err != nil {
 		return Plans{}, err
 	}
+	lp.Risks = e.Risks
 	lp.AskEveryCommand, lp.TurnedOff = ShellExecuteDeclared(run) == "always", e.TurnedOff
 	if np.Files, err = CoalesceProjectionFiles(np.Files); err != nil {
 		return Plans{}, err
@@ -164,7 +167,7 @@ func RunPipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun, pctx
 	if err != nil {
 		return Outcome{}, err
 	}
-	out := Outcome{Report: ev.Report, Probe: ev.Probe, RefuseReason: ev.RefuseReason, Notices: ev.Notices}
+	out := Outcome{Risks: ev.Risks, Report: ev.Report, Probe: ev.Probe, RefuseReason: ev.RefuseReason, Notices: ev.Notices}
 	if ev.Report.Decision == "refused" {
 		return out, nil
 	}

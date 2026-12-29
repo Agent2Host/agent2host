@@ -49,7 +49,7 @@ func TestCodexTurnsOffOtherSkillsWithTheName(t *testing.T) {
 	if _, err := SessionPreflight(in); err != nil {
 		t.Fatalf("a Skill with the name must not stop the session: %v", err)
 	}
-	off, notices, err := sessionSwitches(in)
+	off, notices, _, err := sessionSwitches(in)
 	var want []string
 	for _, file := range found {
 		want = append(want, filepath.Join(dir, file))
@@ -58,14 +58,14 @@ func TestCodexTurnsOffOtherSkillsWithTheName(t *testing.T) {
 	if err != nil || !slices.Equal(off, want) || len(notices) != 1 || !strings.Contains(notices[0], want[0]) {
 		t.Fatalf("got %s\nwant %s\nnotices %q, %v", strings.Join(off, "\n"), strings.Join(want, "\n"), notices, err)
 	}
-	if err := CheckSwitches(in, want); err != nil {
+	if err := CheckSwitches(in, LaunchPlan{TurnedOff: want}); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckSwitches(in, want[1:]); !errors.Is(err, ErrSessionConflict) || !strings.Contains(err.Error(), want[0]) {
+	if err := CheckSwitches(in, LaunchPlan{TurnedOff: want[1:]}); !errors.Is(err, ErrSessionConflict) || !strings.Contains(err.Error(), want[0]) {
 		t.Fatalf("a Skill that came later must stop the start, got %v", err)
 	}
 	in.SkillIDs = []string{"plan"}
-	if off, notices, err = sessionSwitches(in); len(off)+len(notices) > 0 || err != nil {
+	if off, notices, _, err = sessionSwitches(in); len(off)+len(notices) > 0 || err != nil {
 		t.Fatalf("other names are fine: %v %q %v", off, notices, err)
 	}
 }

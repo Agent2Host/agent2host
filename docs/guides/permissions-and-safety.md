@@ -105,12 +105,12 @@ An empty `filesystem.write` list or `sandbox.mode: "read_only"` stops the host's
 
 | Host | Can a shell command change project files for a read-only Agent, or read them for an Agent without read access? |
 | --- | --- |
-| Claude Code, Codex | No. The host sandbox blocks it. |
+| Claude Code, Codex | The sandbox blocks it. Codex can request permission to run outside the sandbox. An approval hook may answer that request. |
 | Antigravity CLI | No, while its terminal sandbox works. The sandbox blocked it in our tests with 1.6.3 on macOS. On a machine without that sandbox, each command asks first, and one that you approve is not limited. |
 | Grok Build CLI | Agent2Host requests a sandbox that denies project writes. Agent2Host refuses read-only projects in writable temporary folders. An Agent with no read access cannot start. |
 | Kiro CLI 2.x | Yes, once the command is allowed to run. Keep `shell_execute` at `on_boundary` so that the host asks first. |
 
-On Kiro CLI 2.x a shell command can also write outside the project, including the session's own files such as hook scripts. `check` and `run` print a notice when an Agent with `shell_execute: "never"` starts there. Agent2Host has not been tested in real sessions on Kiro CLI 3.x.
+On Kiro CLI 2.x a shell command can also write outside the project, including the session's own files such as hook scripts. With `shell_execute: "never"`, `check` shows the risk and `run` asks you to accept it before starting, even if the Agent allows network access. Agent2Host has not been tested in real sessions on Kiro CLI 3.x.
 
 ## Writing outside the project folder
 
@@ -119,14 +119,14 @@ On Kiro CLI 2.x a shell command can also write outside the project, including th
 | Host | File-writing tools | Shell commands |
 | --- | --- | --- |
 | Claude Code | Refused from version 2.1.314 on. Older versions ask you first. | The sandbox blocks it, except in Claude Code's own temporary folder, `/tmp/claude-<user id>`. |
-| Codex | Asks you first, or refuses when `shell_execute` is `never`. | The sandbox blocks it. Codex can ask you to run a command without it. |
+| Codex | Requests approval, or refuses when `shell_execute` is `never`. | The sandbox blocks it. A trusted hook may approve a request to run outside the sandbox. |
 | Kiro CLI 2.x | Asks you first. | Not limited, once the command is allowed to run. |
 | Antigravity CLI | Asks you first. | The terminal sandbox blocks it, except in the system's temporary folders, `~/.cache`, and `~/Library/Caches`. A command that asks to leave the sandbox needs your approval. |
 | Grok Build CLI | Subject to the session sandbox and Grok's approval rules. | The profile permits writes to temporary directories and parts of the Grok session directory. A Git worktree can also need write access to the parent repository's Git data. |
 
 The exceptions come from the hosts' own sandboxes (seen on macOS with Claude Code 2.1.358 and Antigravity CLI 1.6.4). They also apply to a read-only Agent.
 
-On Claude Code, Codex, and Antigravity CLI, neither way changes the session's own files, such as hook scripts, without your approval. On Claude Code, an Agent without write access cannot create Git worktrees either, because a worktree is a new folder in the project.
+Changes to a session's own files, such as hook scripts, can require host approval. On Codex and Claude Code, an approval hook can answer before you see the question. On Claude Code, an Agent without write access cannot create Git worktrees either, because a worktree is a new folder in the project.
 
 ## Shell approvals
 
@@ -145,6 +145,8 @@ Example:
 ```
 
 `always` is the strictest request. If a host cannot guarantee a separate confirmation before every shell execution, `check` refuses that host rather than weakening the request silently. Codex is such a host: it has no setting that asks before every command. On Claude Code, a `PermissionRequest` hook in your settings or the project can answer the question for you, so `check` refuses an `always` Agent while there is such a hook and names the file. A plugin with such a hook is turned off for the session. `never` removes the Agent2Host requirement; a host or organization policy may still ask more often.
+
+If a local approval hook is detected on Codex or Claude Code, review the warning before starting. Accepting this risk leaves the hook in place. If tool credentials could also be visible to other tools in this session, Agent2Host explains both risks together. See [host settings and limits](../reference/hosts-and-limits.md).
 
 Grok Build CLI supports `always` only on the specific build tested for per-command prompts. Check the full output of `grok --version` against `grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]`. Agent2Host refuses `always` on other builds. Agent2Host asks Grok to confirm shell commands in all three modes, including `on_boundary` and `never`. A command blocked by a permission rule can be rejected without prompting. Grok can also ask before editing a file.
 

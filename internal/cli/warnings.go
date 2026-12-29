@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/compatibility"
 )
 
@@ -26,6 +27,7 @@ type WarningAcceptance struct {
 	Binding    compatibility.Binding
 	Decision   string
 	WarningSet string
+	risks      adapter.SessionRisks
 }
 
 // Matches is true when acceptance is for this Report binding and warning set.
@@ -39,15 +41,22 @@ func (a WarningAcceptance) Matches(r compatibility.Report) bool {
 // ConfirmWarnings records acceptance for an Execute-bound path.
 // The caller shows the session-specific limits first. check never calls this.
 func ConfirmWarnings(r compatibility.Report, acceptFlag, tty bool, stdin io.Reader, stderr io.Writer) (WarningAcceptance, error) {
+	return confirmSession(r, adapter.SessionRisks{}, acceptFlag, tty, stdin, stderr)
+}
+
+func confirmSession(r compatibility.Report, risks adapter.SessionRisks, acceptFlag, tty bool, stdin io.Reader, stderr io.Writer) (WarningAcceptance, error) {
 	switch r.Decision {
 	case "refused":
 		return WarningAcceptance{}, ErrExecuteRefused
 	case "allowed":
-		return acceptanceOf(r), nil
-	case "allowed_with_warnings":
-		if acceptFlag {
+		if !risks.Any() {
 			return acceptanceOf(r), nil
 		}
+	case "allowed_with_warnings":
+	default:
+		return WarningAcceptance{}, fmt.Errorf("unknown decision %q", r.Decision)
+	}
+	if !acceptFlag {
 		if !tty {
 			if stderr != nil {
 				fmt.Fprintln(stderr, "Not started. To accept these limits in a script, pass --accept-warnings.")
@@ -63,10 +72,10 @@ func ConfirmWarnings(r compatibility.Report, acceptFlag, tty bool, stdin io.Read
 		if err := readConfirmation(stdin, ErrWarningsNotAccepted); err != nil {
 			return WarningAcceptance{}, err
 		}
-		return acceptanceOf(r), nil
-	default:
-		return WarningAcceptance{}, fmt.Errorf("unknown decision %q", r.Decision)
 	}
+	acc := acceptanceOf(r)
+	acc.risks = risks
+	return acc, nil
 }
 
 func acceptanceOf(r compatibility.Report) WarningAcceptance {

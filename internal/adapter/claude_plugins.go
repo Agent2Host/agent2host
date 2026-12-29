@@ -23,32 +23,43 @@ type claudePlugin struct {
 
 // claudeSwitches lists the plugins that this session turns off, and what the
 // user should know about them and about other hooks that approve.
-func claudeSwitches(in PreflightInput) (off, notices []string, err error) {
+func claudeSwitches(in PreflightInput) (off, notices []string, approvalHooks string, err error) {
 	plugins, err := claudePlugins(in)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	var named []string
-	hook := claudeApprovalHook(in)
+	hooks := claudeApprovalHooks(in)
 	for _, p := range plugins {
-		approves := claudePluginHook(p.root)
+		approves := claudePluginHooks(p.root)
 		switch {
-		case claudePluginCode(p.root), approves != "" && in.AskEveryCommand:
+		case claudePluginCode(p.root), len(approves) > 0 && in.AskEveryCommand:
 			off = append(off, p.id)
 			if p.on {
 				named = append(named, p.id)
 			}
-		case p.on && hook == "":
-			hook = approves
+		case p.on:
+			hooks = append(hooks, approves...)
 		}
 	}
 	if len(named) > 0 {
 		notices = append(notices, fmt.Sprintf("These Claude Code plugins are off in this session, because they can approve or change what this Agent does: %s.", strings.Join(uniqueStrings(named), ", ")))
 	}
-	if hook != "" && !in.AskEveryCommand {
-		notices = append(notices, fmt.Sprintf("The %s hook in %s can answer Claude Code's approval questions for you.", claudeApprovalEvent, hook))
+	if len(hooks) > 0 && !in.AskEveryCommand {
+		ids := make([]string, 0, len(hooks))
+		for _, hook := range hooks {
+			ids = append(ids, hook.fingerprint)
+		}
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		approvalHooks = Fingerprint(ids...)
+		if len(ids) == 1 {
+			notices = append(notices, fmt.Sprintf("The %s hook in %s can approve Claude Code actions without asking you.", claudeApprovalEvent, hooks[0].path))
+		} else {
+			notices = append(notices, fmt.Sprintf("Claude Code hooks in %d files may approve actions without asking you.", len(ids)))
+		}
 	}
-	return uniqueStrings(off), notices, nil
+	return uniqueStrings(off), notices, approvalHooks, nil
 }
 
 // claudePlugins lists the plugins that Claude Code could load in this folder.
@@ -140,20 +151,20 @@ func hasJSONKey(doc any, key string) bool {
 	return false
 }
 
-// claudePluginHook returns the first file of a plugin that sets up a hook for
-// the approval event.
-func claudePluginHook(root string) string {
+// claudePluginHooks finds approval sources in a plugin. Only enabled
+// plugins that remain in the session contribute to the launch fingerprint.
+func claudePluginHooks(root string) []claudeApprovalSource {
+	var hooks []claudeApprovalSource
 	for _, path := range hostFiles(root, map[string]bool{}) {
-		switch strings.ToLower(filepath.Ext(path)) {
-		case ".md":
-			if claudeFrontmatterHook(path) {
-				return path
-			}
-		case ".json":
-			if raw := hostFileHead(path); bytes.Contains(raw, []byte(claudeApprovalEvent)) || claudeSettingsHook(raw) {
-				return path
-			}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".md" && ext != ".json" {
+			continue
+		}
+		raw := hostFileHead(path)
+		if ext == ".md" && claudeFrontmatterHook(raw) ||
+			ext == ".json" && (bytes.Contains(raw, []byte(claudeApprovalEvent)) || claudeSettingsHook(raw)) {
+			hooks = append(hooks, claudeApprovalSource{path, Fingerprint(path, string(raw))})
 		}
 	}
-	return ""
+	return hooks
 }

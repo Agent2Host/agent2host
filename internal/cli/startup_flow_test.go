@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -157,5 +158,51 @@ func TestStartupFlowUnverifiedVersionStillPrompts(t *testing.T) {
 		if auth != nil || !errors.Is(err, cli.ErrWarningsNotAccepted) || strings.Count(out.String(), "[y/N]") != 1 || strings.Contains(out.String(), "Trust this project") {
 			t.Fatalf("%s authorized=%v err=%v output=%q", tc.host, auth != nil, err, out.String())
 		}
+	}
+}
+
+func TestStartupApprovalHookCannotSkipConfirmation(t *testing.T) {
+	for _, tc := range []struct{ host, version, config string }{
+		{adapter.HostCodex, "codex-cli 0.180.0", ".codex/hooks.json"},
+		{adapter.HostClaudeCode, "2.1.285 (Claude Code)", ".claude/settings.json"},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			opts := startupFixture(t, tc.host, tc.version)
+			allow := "allow"
+			opts.Run.Permissions.Network.Default = &allow
+			for _, root := range []string{opts.Pctx.UserHome, opts.Pctx.SessionWorkRoot} {
+				path := filepath.Join(root, tc.config)
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(`{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"DO_NOT_RUN_THIS"}]}]}}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, answer := range []string{"n", "y"} {
+				var b bytes.Buffer
+				opts.Stdin, opts.Stderr = strings.NewReader(answer+"\n"), &b
+				auth, r, err := cli.AuthorizeExecute(opts)
+				if strings.Count(b.String(), "[y/N]") != 1 || !strings.Contains(b.String(), "without asking you") || strings.Contains(b.String(), "DO_NOT_RUN_THIS") {
+					t.Fatalf("approval warning %q", b.String())
+				}
+				if answer == "n" {
+					if auth != nil || !errors.Is(err, cli.ErrWarningsNotAccepted) {
+						t.Fatalf("decline: %v", err)
+					}
+				} else if err != nil || auth == nil || auth.Plans.Launch.Risks.ApprovalHooks == "" || auth.ValidFor(r, auth.Plans) != nil {
+					t.Fatalf("acceptance not bound: %v", err)
+				}
+			}
+			always := "always"
+			opts.Run.Approvals.ShellExecute = &always
+			opts.AcceptWarnings = true
+			var b bytes.Buffer
+			opts.Stderr = &b
+			auth, r, err := cli.AuthorizeExecute(opts)
+			if auth != nil || !errors.Is(err, cli.ErrExecuteRefused) || r.Decision != "refused" || strings.Contains(b.String(), "[y/N]") {
+				t.Fatalf("mandatory approval not enforced: %v %s", err, b.String())
+			}
+		})
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -22,20 +21,25 @@ func checkClaudeApprovals(in PreflightInput) error {
 	if in.HostID != HostClaudeCode || !in.AskEveryCommand {
 		return nil
 	}
-	path := claudeApprovalHook(in)
-	if path == "" {
+	hooks := claudeApprovalHooks(in)
+	if len(hooks) == 0 {
 		return nil
 	}
 	return fmt.Errorf("%w: this Agent needs you to confirm every command, but the %s hook in %s can answer for you; remove that hook, or use another Host",
-		ErrSessionConflict, claudeApprovalEvent, path)
+		ErrSessionConflict, claudeApprovalEvent, hooks[0].path)
 }
 
-// claudeApprovalHook returns the first file outside this session that sets up
-// such a hook, or "". claudePluginHook looks at the plugins.
-func claudeApprovalHook(in PreflightInput) string {
+// Capture every detected source using the same bytes that were checked.
+// The user gets one notice even when several files provide approval hooks.
+type claudeApprovalSource struct {
+	path, fingerprint string
+}
+
+func claudeApprovalHooks(in PreflightInput) []claudeApprovalSource {
+	var hooks []claudeApprovalSource
 	for _, path := range claudeSettingsFiles(in) {
 		if raw := hostFileHead(path); len(raw) > 0 && claudeSettingsHook(raw) {
-			return path
+			hooks = append(hooks, claudeApprovalSource{path, Fingerprint(path, string(raw))})
 		}
 	}
 	_, dirs := conflictDirs(in)
@@ -46,11 +50,13 @@ func claudeApprovalHook(in PreflightInput) string {
 		for _, entry := range skills {
 			files = append(files, filepath.Join(dir, "skills", entry.Name(), "SKILL.md"))
 		}
-		if i := slices.IndexFunc(files, claudeFrontmatterHook); i >= 0 {
-			return files[i]
+		for _, path := range files {
+			if raw := hostFileHead(path); claudeFrontmatterHook(raw) {
+				hooks = append(hooks, claudeApprovalSource{path, Fingerprint(path, string(raw))})
+			}
 		}
 	}
-	return ""
+	return hooks
 }
 
 // claudeSettingsFiles lists the settings files that Claude Code reads hooks
@@ -122,6 +128,6 @@ func claudeSettingsHook(raw []byte) bool {
 
 // claudeFrontmatterHook looks at an Agent, command or Skill. Only the front
 // matter counts, because the text below it can be about hooks without having one.
-func claudeFrontmatterHook(path string) bool {
-	return strings.Contains(strings.Join(frontmatter(string(hostFileHead(path))), "\n"), claudeApprovalEvent)
+func claudeFrontmatterHook(raw []byte) bool {
+	return strings.Contains(strings.Join(frontmatter(string(raw)), "\n"), claudeApprovalEvent)
 }

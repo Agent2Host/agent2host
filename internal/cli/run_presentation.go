@@ -46,6 +46,7 @@ func renderRunAuthorizationFailure(stdout, stderr io.Writer, report compatibilit
 		if reason := refuseReasonFromError(err); reason != "" {
 			fmt.Fprintf(stderr, "Not started. %s\n", startupProblem(report.Host.ID, reason, verbose))
 		} else {
+			fmt.Fprint(stderr, "Not started. ")
 			printReportRefusalReasons(stderr, report, run)
 		}
 	default:
@@ -133,28 +134,6 @@ func renderRunDetails(w io.Writer, report compatibility.Report, out runtime.Outc
 	if runErr != nil {
 		fmt.Fprintf(w, "  error: %v\n", runErr)
 	}
-}
-
-// A session warning must never expose credential names or values.
-func sharesCredentials(report compatibility.Report) bool {
-	if report.Decision == "refused" {
-		return false
-	}
-	keep := adapter.IncludedMCPServers(report)
-	for _, item := range report.Security.SecretIsolation.Items {
-		if item.Enforcement != "unknown" || item.Scope != "agent" {
-			continue
-		}
-		if id, ok := strings.CutPrefix(item.Consumer, "/mcp_servers/"); ok {
-			if len(report.Capabilities.MCP.Items) > 0 && !keep[id] {
-				continue
-			}
-		} else if !strings.HasPrefix(item.Consumer, "/hooks/") {
-			continue
-		}
-		return true
-	}
-	return false
 }
 
 func printReportRefusalReasons(w io.Writer, report compatibility.Report, run *space.ResolvedAgentRun) {

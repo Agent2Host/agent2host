@@ -55,7 +55,7 @@ a2h check <system-id>/<agent-id> \
 
 Shows the project path, whether the Agent can start, and any limits to review. Agent2Host may run host inspection commands and validate temporary configuration files. It leaves no running session. A refusal prints the reason on stderr.
 
-For scripts, `a2h --json check` writes the full compatibility report to stdout. The report includes differences that the terminal summary leaves out. A different way of loading the role can still produce `allowed_with_warnings`.
+For scripts, `a2h --json check` writes the compatibility report to stdout. Session notices go to stderr. A different way of loading the role can produce `allowed_with_warnings` even when the terminal skips that question. An `allowed` report can still need confirmation for this session. Check the exit code of `run`.
 
 `--project` is valid only when the System uses current-project work-root mode. `--require-strict-read` asks Agent2Host to refuse unless it can make the stronger filesystem-read promise; see [Supported hosts and limitations](hosts-and-limits.md).
 
@@ -77,15 +77,17 @@ Prepares the native host for one Agent and starts it in the resolved work root.
 - `run` exits with code `1` when a name conflict could cause the host to load a resource from outside the session. This applies to Agent names on Kiro, Skill names on Claude Code, Kiro, or Grok Build CLI, and MCP server names on Codex. `check` reports the same conflict.
 - `--require-strict-read` refuses launch unless the stronger read-boundary requirement holds.
 - `--verbose` shows technical details at startup and the outcome when the session ends.
-- `--accept-warnings` accepts an `allowed_with_warnings` result for this run. It cannot override a refusal, grant project trust, or approve the host's tool calls.
+- `--accept-warnings` accepts compatibility warnings and session limits for this run. It cannot override a refusal, grant project trust, or approve the host's tool calls.
 - `--trust-grok-project` applies only to `run --host grok`. It grants [Grok folder trust](hosts-and-limits.md#grok-build-cli) for this session. Without it, Agent2Host shows the scope and asks a separate question, even with `--accept-warnings`. Press Enter to cancel. Trust can cover the whole Git repository, including the main checkout of a linked worktree. Grok requires an interactive terminal even with both flags.
 
-For an `allowed_with_warnings` result, the confirmation depends on how you run the command.
+Agent2Host asks once about all the limits it found. Even with an `allowed` report, it requires confirmation if Kiro commands can cross file boundaries without asking, tool credentials may be shared, or a local approval hook could answer for you. If the reviewed approval configuration changes before launch, the session stops. Run `check` again to review the new settings.
+
+The following rules apply to session limits and `allowed_with_warnings` reports.
 
 | Mode | What to expect |
 | --- | --- |
-| Interactive terminal | Review the limits and confirm before starting. If the host simply loads the role differently or asks you to approve commands more often, Agent2Host skips the extra question. |
-| Interactive terminal with `--json` | Confirm the warnings or pass `--accept-warnings`, including for those two differences. |
+| Interactive terminal | Review the limits and confirm before starting. On a tested version, a different way of loading the role or extra command approvals alone need no extra question. |
+| Interactive terminal with `--json` | Confirm the limits or pass `--accept-warnings`, including for those two differences. |
 | Non-interactive run, with or without `--json` | Pass `--accept-warnings` or the command exits with code `1`. The host may still require a terminal. |
 
 The current alpha does **not** forward arbitrary native-host arguments. Do not append `-- <host arguments>`; the command rejects them intentionally.

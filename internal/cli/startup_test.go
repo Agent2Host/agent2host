@@ -42,16 +42,16 @@ func TestSessionFindingsStayVisibleAndRequireReview(t *testing.T) {
 	r.Security.Sandbox = r.Security.Permissions
 	r.Security.Approvals = r.Security.Permissions
 	run := &space.ResolvedAgentRun{}
-	if !reviewStartup(run, r, nil).routine {
+	if !reviewStartup(run, r, nil, adapter.SessionRisksFor(run, r)).routine {
 		t.Fatal("mapped role alone should not prompt")
 	}
 	const note = "A local hook may approve commands."
-	v := reviewStartup(run, r, []string{note, note})
+	v := reviewStartup(run, r, []string{note, note}, adapter.SessionRisksFor(run, r))
 	if v.routine || len(v.limits) != 1 || v.limits[0] != note {
 		t.Fatalf("session notice %#v", v)
 	}
 	r.Security.SecretIsolation.Items = []compatibility.SecretIsolationItem{{Consumer: "/hooks/pre", Target: "SENSITIVE_NAME", Scope: "agent", Enforcement: "unknown", RequirementResult: "satisfied"}}
-	v = reviewStartup(run, r, nil)
+	v = reviewStartup(run, r, nil, adapter.SessionRisksFor(run, r))
 	var b bytes.Buffer
 	v.print(&b)
 	printCompatibilityDetails(&b, r, false)
@@ -92,5 +92,59 @@ func TestStartupProblemKeepsOriginalDiagnosticsAvailable(t *testing.T) {
 		if got := startupProblem(tc.host, tc.raw, true); got != tc.raw {
 			t.Errorf("verbose diagnostic %q", got)
 		}
+	}
+}
+
+func TestToolIsolationWarningAlongsideOtherLimits(t *testing.T) {
+	r := compatibility.Report{Decision: "allowed_with_warnings", Host: compatibility.HostRef{ID: adapter.HostCodex, Version: "codex-cli 0.180.0"}}
+	r.Security.MCPToolIsolation.Items = []compatibility.MCPIsolationItem{
+		{ServerID: "one", RequirementResult: "degraded"},
+		{ServerID: "two", RequirementResult: "degraded"},
+	}
+	v := reviewStartup(&space.ResolvedAgentRun{}, r, []string{"Other limit."}, adapter.SessionRisks{})
+	text := strings.Join(v.limits, "\n")
+	if v.routine || !v.needsReview || !strings.Contains(text, "Other limit.") || strings.Count(text, "tools this Agent did not request") != 1 {
+		t.Fatalf("lost or repeated tool isolation notice: %s", text)
+	}
+	r.Decision = "refused"
+	r.Security.MCPToolIsolation.Items[0].RequirementResult = "unknown"
+	var b bytes.Buffer
+	printReportRefusalReasons(&b, r, nil)
+	if !strings.Contains(b.String(), "MCP isolation one") {
+		t.Fatal(b.String())
+	}
+}
+
+func TestSessionAcceptanceBindsRisks(t *testing.T) {
+	r := compatibility.Report{Decision: "allowed", Probe: compatibility.Probe{Fingerprint: "fixture"}}
+	risks := adapter.SessionRisks{ApprovalHooks: "approved-source"}
+	acc, err := confirmSession(r, risks, false, true, strings.NewReader("yes\n"), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := adapter.Plans{Launch: adapter.LaunchPlan{Risks: risks, Executable: "fixture"}}
+	auth, err := MintAuthorization(r, p, acc, adapter.HostCodex)
+	if err != nil || !auth.AcceptedWarnings || auth.ValidFor(r, p) != nil {
+		t.Fatalf("confirmed launch failed: %v", err)
+	}
+	for _, different := range []adapter.SessionRisks{{}, {ApprovalHooks: "changed-source"}, {SharedCredentials: true}} {
+		p.Launch.Risks = different
+		if _, err := MintAuthorization(r, p, acc, adapter.HostCodex); !errors.Is(err, ErrAcceptanceMismatch) || auth.ValidFor(r, p) == nil {
+			t.Fatal("accepted a different risk set")
+		}
+	}
+}
+
+func TestOmittedHooksDoNotShareCredentials(t *testing.T) {
+	r := compatibility.Report{Decision: "allowed"}
+	const ref = "/hooks/agent_stop/0"
+	r.Security.SecretIsolation.Items = []compatibility.SecretIsolationItem{{Consumer: ref, Scope: "agent", Enforcement: "unknown"}}
+	r.Capabilities.Hooks.Items = []compatibility.HookItem{{Ref: ref, Disposition: "omit"}}
+	if adapter.SessionRisksFor(nil, r).Any() {
+		t.Fatal("unused hook credential produced a warning")
+	}
+	r.Capabilities.Hooks.Items[0].Disposition = "include"
+	if !adapter.SessionRisksFor(nil, r).SharedCredentials {
+		t.Fatal("shared hook credential not disclosed")
 	}
 }

@@ -278,14 +278,14 @@ func TestGrokClaudeGrantSwitch(t *testing.T) {
 			if err := CheckSession(in); err != nil {
 				t.Fatal(err)
 			}
-			off, notices, err := sessionSwitches(in)
+			off, notices, _, err := sessionSwitches(in)
 			if err != nil || len(off) != 1 || off[0] != GrokClaudeGrants || len(notices) != 1 {
 				t.Fatalf("missing switch or notice: %v %v %v", off, notices, err)
 			}
-			if err := CheckSwitches(in, nil); !errors.Is(err, ErrSessionConflict) {
+			if err := CheckSwitches(in, LaunchPlan{}); !errors.Is(err, ErrSessionConflict) {
 				t.Fatalf("accepted late grant: %v", err)
 			}
-			if err := CheckSwitches(in, off); err != nil {
+			if err := CheckSwitches(in, LaunchPlan{TurnedOff: off}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -308,7 +308,7 @@ func TestGrokClaudeGrantSwitch(t *testing.T) {
 		if err := CheckSession(in); err != nil {
 			t.Fatal(err)
 		}
-		if err := CheckSwitches(in, nil); err != nil {
+		if err := CheckSwitches(in, LaunchPlan{}); err != nil {
 			t.Fatal(err)
 		}
 	}

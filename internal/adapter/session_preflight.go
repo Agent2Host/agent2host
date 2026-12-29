@@ -53,35 +53,43 @@ func CheckSession(in PreflightInput) error {
 
 // sessionSwitches lists what this session has to turn off, besides tool servers,
 // and what the user should know about this folder and machine first.
-func sessionSwitches(in PreflightInput) (off, notices []string, err error) {
+func sessionSwitches(in PreflightInput) (off, notices []string, approvalHooks string, err error) {
 	switch in.HostID {
 	case HostClaudeCode:
 		return claudeSwitches(in)
 	case HostGrok:
-		return grokClaudeSwitches(in)
+		off, notices, err = grokClaudeSwitches(in)
 	case HostCodex:
+		var notice string
+		notice, approvalHooks = CodexApprovalReview(in)
+		if approvalHooks != "" {
+			notices = append(notices, notice)
+		}
 		if off = codexOtherSkills(in); len(off) > 0 {
-			notices = []string{fmt.Sprintf("These Skills are off in this session, because the Agent has its own with the same name: %s.", strings.Join(off, ", "))}
+			notices = append(notices, fmt.Sprintf("These Skills are off in this session, because the Agent has its own with the same name: %s.", strings.Join(off, ", ")))
 		}
 	case HostAntigravityCLI:
 		if path := antigravityOutsideRole(in); path != "" {
 			notices = []string{fmt.Sprintf("This Agent cannot start subagents in this session, because %s can add a role with its own tool servers.", path)}
 		}
 	}
-	return off, notices, nil
+	return off, notices, approvalHooks, err
 }
 
-// CheckSwitches runs right before launch. It refuses when something has been
-// added that the planned session does not turn off.
-func CheckSwitches(in PreflightInput, planned []string) error {
-	off, _, err := sessionSwitches(in)
+// CheckSwitches runs right before launch. A new item that needs disabling
+// or a change to any reviewed approval settings requires a fresh decision.
+func CheckSwitches(in PreflightInput, planned LaunchPlan) error {
+	off, _, approvalHooks, err := sessionSwitches(in)
 	if err != nil {
 		return err
 	}
 	for _, name := range off {
-		if !slices.Contains(planned, name) {
+		if !slices.Contains(planned.TurnedOff, name) {
 			return fmt.Errorf("%w: %s was added while this session was being prepared; start the session again", ErrSessionConflict, name)
 		}
+	}
+	if approvalHooks != planned.Risks.ApprovalHooks {
+		return fmt.Errorf("%w: approval settings changed during startup. Review them and try again", ErrSessionConflict)
 	}
 	return nil
 }

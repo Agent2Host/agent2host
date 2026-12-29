@@ -25,7 +25,7 @@ var (
 	ErrUnknownHost        = errors.New("clean --host-state --host must be a supported Host id")
 	ErrWorkspaceCleanup   = errors.New("runtime: run workspace could not be removed")
 	ErrQuarantine         = errors.New("runtime: leftover could not be quarantined")
-	ErrAcceptanceRequired = errors.New("runtime: allowed_with_warnings requires accepted warnings")
+	ErrAcceptanceRequired = errors.New("runtime: session limits require acceptance")
 )
 
 // Authorization is in-process Execute proof.
@@ -49,7 +49,7 @@ func (a *Authorization) ValidFor(r compatibility.Report, plans adapter.Plans) er
 	if r.Decision == "refused" || a.Decision == "refused" {
 		return ErrRefused
 	}
-	if r.Decision == "allowed_with_warnings" || a.Decision == "allowed_with_warnings" {
+	if r.Decision == "allowed_with_warnings" || a.Decision == "allowed_with_warnings" || plans.Launch.Risks.Any() {
 		if !a.AcceptedWarnings {
 			return ErrAcceptanceRequired
 		}

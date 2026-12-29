@@ -14,11 +14,12 @@ import (
 // check and run describe the same assessment. Never derive permission to
 // start from a translated message, its visibility, or the --verbose flag.
 type startupReview struct {
-	limits  []string
-	routine bool
+	limits      []string
+	routine     bool
+	needsReview bool
 }
 
-func reviewStartup(run *space.ResolvedAgentRun, r compatibility.Report, notices []string) startupReview {
+func reviewStartup(run *space.ResolvedAgentRun, r compatibility.Report, notices []string, risks adapter.SessionRisks) startupReview {
 	host := r.Host.ID
 	var v startupReview
 	add := func(line string) {
@@ -32,11 +33,12 @@ func reviewStartup(run *space.ResolvedAgentRun, r compatibility.Report, notices 
 	if r.Decision == "refused" {
 		return v
 	}
-	shared := sharesCredentials(r)
+	v.needsReview = risks.Any()
+	shared := risks.SharedCredentials
 	if shared {
 		add("Tool credentials are shared with the host process. Other tools may read them.")
 	}
-	hostLimits := hostLimitNotices(host, run, r)
+	hostLimits := hostLimitNotices(host, run, r, risks)
 	for _, line := range hostLimits {
 		add(line)
 	}
@@ -47,8 +49,9 @@ func reviewStartup(run *space.ResolvedAgentRun, r compatibility.Report, notices 
 	// The version policy and local session findings are outside WarningSet.
 	// Treat them independently, including any tool credential exposure.
 	v.routine = run != nil && knownStartupVersion(host, r.Host.Version) &&
-		len(notices) == 0 && !shared && len(hostLimits) == 0 &&
+		len(notices) == 0 && !risks.Any() && len(hostLimits) == 0 &&
 		compatibility.OnlyRoutineDifferences(r, run.Output != nil)
+	v.needsReview = !v.routine
 	if v.routine {
 		return v
 	}
@@ -61,6 +64,13 @@ func reviewStartup(run *space.ResolvedAgentRun, r compatibility.Report, notices 
 	for _, item := range r.Security.ContextIsolation.Items {
 		if item.RequirementResult != "satisfied" {
 			add("The host could not verify who can access some reference files.")
+		}
+	}
+	// Unknown or unsatisfied tool isolation currently refuses in Evaluate.
+	// Keep an explicit explanation for any future non-blocking degradation.
+	for _, item := range r.Security.MCPToolIsolation.Items {
+		if item.RequirementResult != "satisfied" {
+			add("The host may expose tools this Agent did not request.")
 		}
 	}
 	for _, item := range r.Security.SecretIsolation.Items {

@@ -245,7 +245,7 @@ func recheckSession(p Prepared, plans adapter.Plans, cmd *exec.Cmd, hostVersion 
 	}
 	err := adapter.CheckSession(in)
 	if err == nil {
-		err = adapter.CheckSwitches(in, plans.Launch.TurnedOff)
+		err = adapter.CheckSwitches(in, plans.Launch)
 	}
 	if err != nil || p.HostID != adapter.HostCodex || !adapter.CodexSessionArgs(cmd.Args) {
 		return err

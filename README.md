@@ -174,7 +174,7 @@ Older systems still on `v1alpha1` with no `work_root` are treated as `invocation
 
 `check` shows the project folder, whether the Agent can start, and any limits to review. Add `--verbose` to `check` or `run` for technical details.
 
-In a terminal, `run` asks you to confirm risks such as a network restriction the host cannot guarantee. If the host simply loads the role differently or asks you to approve commands more often, Agent2Host skips the extra question. A missing required safeguard blocks startup. See the [CLI reference](docs/reference/cli.md#run) for scripts and JSON output.
+In a terminal, `run` groups risks into one question. Review it if commands can change files outside the requested limits, tools could share credentials, or a hook might approve actions for you. A different way of loading the role or more frequent command approvals alone need no extra question on a tested version. A missing required safeguard blocks startup. See the [CLI reference](docs/reference/cli.md#run) for scripts and JSON output.
 
 Agent2Host does not guarantee that every supported host can strictly limit what the agent may read. An ordinary `run` may allow reads outside the work root. If you need that guarantee, pass `--require-strict-read`. If Agent2Host cannot prove the limit holds, it refuses to start.
 

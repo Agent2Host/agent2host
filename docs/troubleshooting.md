@@ -109,6 +109,8 @@ Read [Choose a work root](guides/work-roots.md) for the full model.
 
 Check the project path and read the stated limits. Repeat the same `check` command with `--verbose` for details. The [JSON report](reference/cli.md#check) can show `allowed_with_warnings` even when a terminal run needs no extra confirmation. For example, the host may ask for approval more often than the Agent requires.
 
+A JSON result of `allowed` can still require a decision about session risks. Read stderr to see the reason. If approval settings changed while you were deciding, run `check` again and review the current settings before starting.
+
 A refusal means the selected host cannot satisfy a required condition for this Agent. `check` and `run` print the reason, such as required output validation, a name conflict, or a sandbox the host cannot guarantee.
 
 Try a different supported host only if that is appropriate for the Agent, or adjust the Agent System's declared requirement deliberately. Do not remove a boundary merely to make a warning disappear.

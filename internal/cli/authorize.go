@@ -57,7 +57,7 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 			opts.Stdin = bufio.NewReader(opts.Stdin)
 		}
 	}
-	review := reviewStartup(opts.Run, ev.Report, ev.Notices)
+	review := reviewStartup(opts.Run, ev.Report, ev.Notices, ev.Risks)
 	var messages strings.Builder
 	if opts.Verbose {
 		printCompatibilityDetails(&messages, ev.Report, opts.Run.Output != nil)
@@ -84,7 +84,7 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 	if !opts.JSON && opts.TTY && opts.Stderr != nil && review.routine {
 		acc = acceptanceOf(ev.Report)
 	} else {
-		acc, err = ConfirmWarnings(ev.Report, opts.AcceptWarnings, opts.TTY, opts.Stdin, opts.Stderr)
+		acc, err = confirmSession(ev.Report, ev.Risks, opts.AcceptWarnings, opts.TTY, opts.Stdin, opts.Stderr)
 		if err != nil {
 			return nil, ev.Report, err
 		}
@@ -102,7 +102,7 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 		return nil, ev.Report, fmt.Errorf("%w: %s", ErrExecuteRefused, adapter.SafeRefuseReason(err))
 	}
 	if opts.Host == adapter.HostGrok {
-		if err := confirmGrokTrust(opts, &plans); err != nil {
+		if err := confirmGrokTrust(opts, &plans, grokTrustNote(opts.Run, ev.Report)); err != nil {
 			if errors.Is(err, ErrExecuteRefused) {
 				ev.Report.Decision = "refused"
 			}
@@ -116,7 +116,7 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 	return auth, ev.Report, nil
 }
 
-func confirmGrokTrust(opts AuthorizeOpts, plans *adapter.Plans) error {
+func confirmGrokTrust(opts AuthorizeOpts, plans *adapter.Plans, note string) error {
 	project := opts.Pctx.SessionWorkRoot
 	root := adapter.GrokTrustRoot(project)
 	if opts.Stderr == nil || root == "" {
@@ -129,6 +129,9 @@ func confirmGrokTrust(opts AuthorizeOpts, plans *adapter.Plans) error {
 		fmt.Fprintf(&scope, "Grok will open %q. Trust covers %q, including the main checkout.\n", project, root)
 	} else {
 		fmt.Fprintf(&scope, "Grok trust covers %q for this session.\n", root)
+	}
+	if note != "" {
+		fmt.Fprintln(&scope, note)
 	}
 	scope.WriteString("Trust enables project instructions and Skills. Git may run configured Git hooks in the sandbox.\n")
 	if _, err := io.WriteString(opts.Stderr, scope.String()); err != nil {
@@ -157,7 +160,7 @@ func MintAuthorization(r compatibility.Report, plans adapter.Plans, acc WarningA
 	if r.Decision == "refused" {
 		return nil, ErrExecuteRefused
 	}
-	if !acc.Matches(r) {
+	if !acc.Matches(r) || acc.risks != plans.Launch.Risks {
 		return nil, ErrAcceptanceMismatch
 	}
 	digest, err := adapter.DigestPlans(plans)
@@ -171,7 +174,7 @@ func MintAuthorization(r compatibility.Report, plans adapter.Plans, acc WarningA
 		HostID:           hostID,
 		Plans:            plans,
 		PlansDigest:      digest,
-		AcceptedWarnings: r.Decision == "allowed_with_warnings",
+		AcceptedWarnings: r.Decision == "allowed_with_warnings" || acc.risks.Any(),
 		Executable:       plans.Launch.Executable,
 	}, nil
 }
