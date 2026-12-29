@@ -32,13 +32,14 @@ func TestJoinUnderRejectsEscape(t *testing.T) {
 }
 
 func TestFilterParentEnvDropsSecrets(t *testing.T) {
-	got := filterParentEnv([]string{
+	got := filterParentEnv(adapter.HostClaudeCode, []string{
 		"PATH=/usr/bin",
 		"HOME=/home/u",
 		"AWS_SECRET_ACCESS_KEY=leak",
 		"GITHUB_TOKEN=leak",
 		"REPO_TOOLS_TOKEN=leak",
 		"ANTHROPIC_API_KEY=ok",
+		"OPENAI_API_KEY=other-host",
 		"LC_TIME=C",
 		"SSH_AUTH_SOCK=/tmp/ssh",
 	})
@@ -48,9 +49,27 @@ func TestFilterParentEnvDropsSecrets(t *testing.T) {
 			t.Fatalf("missing %q in %v", want, got)
 		}
 	}
-	for _, bad := range []string{"AWS_SECRET", "GITHUB_TOKEN", "REPO_TOOLS_TOKEN", "SSH_AUTH_SOCK"} {
+	for _, bad := range []string{"AWS_SECRET", "GITHUB_TOKEN", "REPO_TOOLS_TOKEN", "SSH_AUTH_SOCK", "OPENAI_API_KEY"} {
 		if strings.Contains(joined, bad) {
 			t.Fatalf("must not inherit %s: %v", bad, got)
+		}
+	}
+}
+
+func TestFilterParentEnvCodexOmitsClaudeAuth(t *testing.T) {
+	got := filterParentEnv(adapter.HostCodex, []string{
+		"PATH=/usr/bin",
+		"ANTHROPIC_API_KEY=claude",
+		"OPENAI_API_KEY=codex",
+		"KIRO_API_KEY=kiro",
+	})
+	joined := strings.Join(got, "\n")
+	if !strings.Contains(joined, "OPENAI_API_KEY=codex") {
+		t.Fatalf("Codex auth missing: %v", got)
+	}
+	for _, bad := range []string{"ANTHROPIC_API_KEY", "KIRO_API_KEY"} {
+		if strings.Contains(joined, bad) {
+			t.Fatalf("Codex must not inherit %s: %v", bad, got)
 		}
 	}
 }
@@ -167,6 +186,22 @@ func TestCodexConfigLandsInPrivateNotAddDirSurface(t *testing.T) {
 	assertWorkspaceGone(t, p)
 }
 
+func TestExpandTOMLPathTokensEscapesQuotes(t *testing.T) {
+	p := Prepared{Workspace: `/tmp/ws"quote\slash`, Private: `/tmp/priv"x`, Home: "/tmp/home", AuthProfile: "/tmp/auth"}
+	got := string(expandFilePaths(p, []byte(`"$A2H_WORKSPACE" = "read"`+"\n"), true))
+	want := `"/tmp/ws\"quote\\slash" = "read"` + "\n"
+	if got != want {
+		t.Fatalf("TOML path expansion %q want %q", got, want)
+	}
+	args := expandLaunchArgs(p, []string{"-c", `permissions.a2h.filesystem={"$A2H_WORKSPACE"="read"}`, "--add-dir", adapter.WorkspaceToken})
+	if args[1] != `permissions.a2h.filesystem={"/tmp/ws\"quote\\slash"="read"}` {
+		t.Fatalf("quoted launch arg %q", args[1])
+	}
+	if args[3] != p.Workspace {
+		t.Fatalf("unquoted --add-dir must keep the raw path, got %q", args[3])
+	}
+}
+
 func TestMaterializeSetsExecuteBitFromPlan(t *testing.T) {
 	home := t.TempDir()
 	p, err := Prepare(home, t.TempDir())
@@ -253,8 +288,8 @@ func TestRestoreStaleSecretBaselinesAfterCrash(t *testing.T) {
 	if err := os.WriteFile(dest, leaked, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	simulateCrashedLock(t, p)
-	if _, err := Prepare(home, t.TempDir()); err != nil {
+	// The restore comes first, so a run that cannot be deleted holds no secret.
+	if err := restoreRunBaselines(p, secretBaselineDir(p.Root)); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(dest)
@@ -267,6 +302,11 @@ func TestRestoreStaleSecretBaselinesAfterCrash(t *testing.T) {
 	if !bytes.Contains(after, []byte(adapter.SecretPlaceholder("T"))) {
 		t.Fatalf("want placeholder restored, got %s", after)
 	}
+	simulateCrashedLock(t, p)
+	if _, err := Prepare(home, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	assertWorkspaceGone(t, p)
 }
 
 func TestRestoreSkipsPrivateCodexWhileRunLive(t *testing.T) {
@@ -311,13 +351,7 @@ func TestRestoreSkipsPrivateCodexWhileRunLive(t *testing.T) {
 	if _, err := Prepare(home, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	after, err := os.ReadFile(dest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(after, []byte("live-session-secret")) || !bytes.Contains(after, []byte(adapter.SecretPlaceholder("T"))) {
-		t.Fatalf("after run exits, Prepare must restore placeholders, got %s", after)
-	}
+	assertWorkspaceGone(t, p)
 }
 
 func TestPrepareDoesNotClobberLiveRunSecrets(t *testing.T) {
@@ -400,6 +434,56 @@ func TestExecuteMissingRequiredSecret(t *testing.T) {
 	}
 }
 
+// Files can change while the user reads the warnings. "Starting" must not be
+// shown for a session that the last check then refuses.
+func TestExecuteAnnouncesTheHostOnlyAfterTheLastCheck(t *testing.T) {
+	for host, card := range map[string]string{
+		adapter.HostClaudeCode:     ".claude/agents/late.md",
+		adapter.HostKiro:           ".kiro/agents/late.json",
+		adapter.HostAntigravityCLI: ".agents/agents/late/agent.md",
+	} {
+		for _, late := range []bool{true, false} {
+			project := t.TempDir()
+			p, err := Prepare(t.TempDir(), project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.AgentID = "late"
+			if late {
+				path := filepath.Join(project, card)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ran := filepath.Join(t.TempDir(), "ran")
+			stub := filepath.Join(t.TempDir(), "host")
+			if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			announced := 0
+			out, err := Execute(p, mustAuth(hostReport(host), adapter.Plans{
+				Projection: adapter.NativeProjectionPlan{HostID: host},
+				Launch:     adapter.LaunchPlan{Executable: stub},
+			}), hostReport(host), ExecOpts{Getenv: homeEnv(t.TempDir()), OnHostStarting: func() {
+				announced++
+				if _, err := os.Stat(ran); err == nil {
+					t.Errorf("%s: announced after it had already run", host)
+				}
+			}})
+			_, statErr := os.Stat(ran)
+			if late && (!errors.Is(err, adapter.ErrSessionConflict) || out.Class != ClassPreLaunch || announced != 0 || statErr == nil) {
+				t.Errorf("%s with a late file: err=%v class=%v announced=%d ran=%v", host, err, out.Class, announced, statErr == nil)
+			}
+			if !late && (err != nil || announced != 1 || statErr != nil) {
+				t.Errorf("%s: err=%v announced=%d ran=%v", host, err, announced, statErr == nil)
+			}
+		}
+	}
+}
+
 func TestExecuteRejectsBypassLaunchArg(t *testing.T) {
 	home := t.TempDir()
 	p, err := Prepare(home, t.TempDir())
@@ -468,6 +552,69 @@ func TestExecuteMaterializeAndLaunch(t *testing.T) {
 	assertWorkspaceGone(t, p)
 	if _, err := os.Stat(filepath.Join(home, "CLAUDE.md")); err == nil {
 		t.Fatal("must not write CLAUDE.md at home root")
+	}
+}
+
+func TestCodexRelativeOutputPersistsAfterExit(t *testing.T) {
+	home := t.TempDir()
+	wd := t.TempDir()
+	userHome := t.TempDir()
+	p, err := Prepare(home, wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(t.TempDir(), "host")
+	script := "#!/bin/sh\npwd > cwd.txt\nprintf 'kept\\n' > relative-out.txt\n" +
+		"if [ -f \"$HOME/.agents/skills/role/SKILL.md\" ]; then cat \"$HOME/.agents/skills/role/SKILL.md\" > skill.txt; fi\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := sampleReport()
+	r.Host.ID = adapter.HostCodex
+	auth := mustAuth(r, adapter.Plans{
+		Projection: adapter.NativeProjectionPlan{
+			HostID: adapter.HostCodex,
+			Files: []adapter.ProjectionFile{{
+				RelPath: "codex-user-home/.agents/skills/role/SKILL.md",
+				Class:   adapter.DestHostPrivate,
+				Content: []byte("session skill\n"),
+			}},
+		},
+		Launch: adapter.LaunchPlan{
+			Executable:      stub,
+			WorkingDirClass: adapter.DestWorkingDir,
+			Env: map[string]string{
+				"HOME":       adapter.PrivateToken + "/codex-user-home",
+				"CODEX_HOME": adapter.UserHomeToken + "/.codex",
+			},
+		},
+	})
+	if _, err := Execute(p, auth, r, ExecOpts{Getenv: homeEnv(userHome)}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(wd, "relative-out.txt")); err != nil || string(got) != "kept\n" {
+		t.Fatalf("relative output must remain in the approved project: %q %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(wd, "skill.txt")); err != nil || string(got) != "session skill\n" {
+		t.Fatalf("session skill must load from the per-run HOME: %q %v", got, err)
+	}
+	cwdBody, err := os.ReadFile(filepath.Join(wd, "cwd.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCWD, err := filepath.EvalSymlinks(strings.TrimSpace(string(cwdBody)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCWD, err := filepath.EvalSymlinks(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCWD != wantCWD {
+		t.Fatalf("cwd %s want %s", gotCWD, wantCWD)
+	}
+	if _, err := os.Stat(p.Root); err == nil {
+		t.Fatal("temporary run workspace must be gone after Execute")
 	}
 }
 

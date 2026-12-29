@@ -1,11 +1,14 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"os/signal"
+	"strings"
+	"syscall"
 
 	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/adapter/codex"
@@ -37,6 +40,7 @@ const (
 
 // ExecOpts is Execute I/O and secret lookup. Tests inject getenv.
 type ExecOpts struct {
+	WorkRoot               WorkRootResolution
 	Stdin                  io.Reader
 	Stdout                 io.Writer
 	Stderr                 io.Writer
@@ -47,108 +51,90 @@ type ExecOpts struct {
 	OnHostStateSaveFailure func()
 }
 
+// execution is one Execute call. run does the work and only returns errors;
+// finish is the single place that cleans up and writes the record.
+type execution struct {
+	p        Prepared
+	report   compatibility.Report
+	opts     ExecOpts
+	plan     adapter.NativeProjectionPlan
+	secrets  map[string]string
+	hostAuth bool // Host login state was bound and may need saving
+	overlaid bool // files may hold secret values
+	stop     chan os.Signal
+}
+
 // Execute materializes run-locally, resolves secrets, launches, records.
 // Agent2Host does not reuse a projection cache for execution.
-func Execute(p Prepared, auth *Authorization, report compatibility.Report, opts ExecOpts) (out Outcome, err error) {
-	out = Outcome{RunID: p.RunID, Class: ClassPreLaunch, Stage: "authorize"}
+func Execute(p Prepared, auth *Authorization, report compatibility.Report, opts ExecOpts) (Outcome, error) {
+	x := &execution{p: p, report: report, opts: opts, stop: make(chan os.Signal, 1)}
+	// Files can hold secret values from here on. Neither a signal nor output to
+	// a closed pipe may end Agent2Host before finish has removed them.
+	signal.Notify(x.stop, adapter.StopSignals()...)
+	defer signal.Stop(x.stop)
+	closedPipe := make(chan os.Signal, 1)
+	signal.Notify(closedPipe, syscall.SIGPIPE)
+	defer signal.Stop(closedPipe)
+	out := Outcome{RunID: p.RunID}
+	err := x.run(auth, &out)
+	return x.finish(out, err)
+}
+
+func (o *Outcome) fail(class, stage string, err error) error {
+	o.Class, o.Stage = class, stage
+	return err
+}
+
+func (x *execution) run(auth *Authorization, out *Outcome) error {
 	if auth == nil {
-		return failExecute(p, report, out, ClassPreLaunch, "authorize", ErrUnauthorized, true)
+		return out.fail(ClassPreLaunch, "authorize", ErrUnauthorized)
 	}
-	if err := auth.ValidFor(report, auth.Plans); err != nil {
-		return failExecute(p, report, out, ClassPreLaunch, "authorize", err, true)
+	if err := auth.ValidFor(x.report, auth.Plans); err != nil {
+		return out.fail(ClassPreLaunch, "authorize", err)
 	}
-	plans := auth.Plans
-	p, err = attachAuthProfile(p, opts.HostState)
+	plans, opts := auth.Plans, x.opts
+	x.plan = plans.Projection
+	p, err := attachAuthProfile(x.p, opts.HostState)
 	if err != nil {
-		return failExecute(p, report, out, ClassInfra, "auth_profile", err, true)
+		return out.fail(ClassInfra, "auth_profile", err)
 	}
-	p = attachNativeHome(p, plans.Projection.HostID, opts.Getenv)
-	if err := ensureNativeHome(p); err != nil {
-		return failExecute(p, report, out, ClassInfra, "native_home", err, true)
+	p.HostID = plans.Projection.HostID
+	if p.HostID == "" {
+		p.HostID = x.report.Host.ID
 	}
-	p, err = backupNativeHomeFiles(p, plans.Projection)
-	if err != nil {
-		return failExecute(p, report, out, ClassInfra, "native_home", err, true)
+	p.UserHome = lookupEnv(opts.Getenv, "HOME")
+	if p.AgentID == "" {
+		p.AgentID = x.report.Subject.AgentID
+	}
+	if len(p.SkillIDs) == 0 {
+		p.SkillIDs = projectedSkillIDs(plans.Projection)
+	}
+	x.p = p
+	if err := prepareNativeSession(p); err != nil {
+		return out.fail(ClassInfra, "native_home", err)
 	}
 	if err := materialize(p, plans.Projection); err != nil {
-		_ = restoreNativeHomeFiles(p)
-		return failExecute(p, report, out, ClassInfra, "materialize", err, true)
+		return out.fail(ClassInfra, "materialize", err)
 	}
-	defer func() {
-		if rerr := restoreNativeHomeFiles(p); rerr != nil && err == nil {
-			err = rerr
-		}
-	}()
 	if err := expandWorkspaceInFiles(p, plans.Projection); err != nil {
-		return failExecute(p, report, out, ClassInfra, "materialize", err, true)
+		return out.fail(ClassInfra, "materialize", err)
 	}
 	sec, err := resolveSecrets(plans.Launch.Secrets, opts.Getenv)
 	if err != nil {
-		return failExecute(p, report, out, ClassPreLaunch, "secrets", err, true)
+		return out.fail(ClassPreLaunch, "secrets", err)
 	}
 	out.Omitted = sec.omitted
 	if err := persistSecretBaselines(p, plans.Projection); err != nil {
-		return failExecute(p, report, out, ClassInfra, "secrets", err, true)
+		return out.fail(ClassInfra, "secrets", err)
 	}
+	x.secrets, x.overlaid = sec.values, true
 	if err := overlaySecrets(p, plans.Projection, sec.values, sec.omitted); err != nil {
-		return abortAfterSecretWrite(p, report, out, plans.Projection, sec.values, err, "secrets")
+		return out.fail(ClassInfra, "secrets", err)
 	}
-	if err := writeLiveLock(p); err != nil {
-		return abortAfterSecretWrite(p, report, out, plans.Projection, sec.values, err, "live_lock")
-	}
-	overlaid := true
-	defer func() {
-		if perr := finalizeHostAuth(p, opts.HostState); perr != nil {
-			out.HostStateSaveFailed = true
-			if opts.OnHostStateSaveFailure != nil {
-				opts.OnHostStateSaveFailure()
-			} else {
-				hostAuthNote(opts.Stderr, "save", perr)
-			}
-		}
-		if overlaid {
-			if werr := wipeSecretsAfterRun(p, plans.Projection, sec.values); werr != nil {
-				out.Class = ClassInfra
-				out.Stage = "wipe_secrets"
-				wipeErr := fmt.Errorf("%w: %v", ErrSecretWipe, werr)
-				_ = writeRecord(p, report, out, wipeErr)
-				clearLiveLock(p)
-				if qerr := quarantineAfterRun(p); qerr != nil {
-					if err == nil {
-						err = fmt.Errorf("%w: %v (quarantine: %v)", ErrSecretWipe, werr, qerr)
-					}
-					return
-				}
-				if err == nil {
-					err = wipeErr
-				}
-				return
-			}
-		}
-		clearLiveLock(p)
-		if rerr := writeRecord(p, report, out, err); rerr != nil && err == nil {
-			out.Class = ClassInfra
-			out.Stage = "record"
-			err = rerr
-		}
-		if derr := deleteWorkspaceAfterRun(p); derr != nil {
-			out.Class = ClassInfra
-			out.Stage = "cleanup"
-			_ = writeRecord(p, report, out, derr)
-			if qerr := quarantineAfterRun(p); qerr != nil {
-				if err == nil {
-					err = fmt.Errorf("%w: %v (quarantine: %v)", ErrWorkspaceCleanup, derr, qerr)
-				}
-				return
-			}
-			if err == nil {
-				err = fmt.Errorf("%w: %v", ErrWorkspaceCleanup, derr)
-			}
-		}
-	}()
 	if err := adapter.VerifyLaunchPlan(plans.Launch); err != nil {
-		return failExecute(p, report, out, ClassPreLaunch, "launch_reconcile", err, false)
+		return out.fail(ClassPreLaunch, "launch_reconcile", err)
 	}
+	x.hostAuth = true
 	bind, err := bindHostAuth(p, opts.HostState)
 	if err != nil {
 		if opts.OnHostStateBindFailure != nil {
@@ -159,75 +145,148 @@ func Execute(p Prepared, auth *Authorization, report compatibility.Report, opts 
 	}
 	stopPersist := watchHostAuth(p, opts.HostState)
 	defer stopPersist()
-	exe := plans.Launch.Executable
 	launchArgs := append(append([]string{}, plans.Launch.Args...), bind.Args...)
-	if plans.Projection.HostID == adapter.HostCodex {
-		if raw, rerr := os.ReadFile(filepath.Join(p.Private, "codex-home", "config.toml")); rerr == nil {
-			launchArgs = codex.ReplaceCodexConfigCLIOverrides(launchArgs, raw)
+	if p.HostID == adapter.HostCodex {
+		if launchArgs, err = codex.DropOmittedMCPEnvVars(launchArgs, sec.omitted); err != nil {
+			return out.fail(ClassPreLaunch, "codex_mcp_env", err)
+		}
+		if err := codex.ValidateMCPArgs(launchArgs); err != nil {
+			return out.fail(ClassPreLaunch, "codex_mcp_env", err)
+		}
+		if p.UserHome == "" && strings.Contains(plans.Launch.Env["CODEX_HOME"], adapter.UserHomeToken) {
+			return out.fail(ClassPreLaunch, "codex_home", errors.New("Codex launch requires HOME to locate the user's Codex home"))
 		}
 	}
-	cmd := exec.Command(exe, expandLaunchArgs(p, launchArgs)...)
+	cmd := exec.Command(plans.Launch.Executable, expandLaunchArgs(p, launchArgs)...)
+	hostStartHooks.Store(cmd, func(pid int) {
+		_ = writeHostPID(p.Root, pid)
+	})
+	defer hostStartHooks.Delete(cmd)
 	cmd.Dir = launchCWD(p, plans.Launch.WorkingDirClass)
-	// Minimal parent env + Plan env + Host-state bind env + authorized secrets.
-	// Do not inherit the full parent process environment.
-	cmd.Env = append(baseLaunchEnv(opts.Getenv), expandLaunchEnv(p, mergeLaunchEnv(plans.Launch.Env, bind.Env))...)
-	cmd.Env = append(cmd.Env, sec.env...)
+	// Minimal parent env + Host-specific native auth + Plan env + Host-state
+	// bind env + authorized Agent secrets. Do not inherit the full parent
+	// process environment.
+	launchEnv := overlayEnv(baseLaunchEnv(p.HostID, opts.Getenv), expandLaunchEnv(p, mergeLaunchEnv(plans.Launch.Env, bind.Env)))
+	if cmd.Env, err = overlaySecretEnv(launchEnv, sec.env); err != nil {
+		return out.fail(ClassPreLaunch, "secrets", err)
+	}
 	cmd.Stdin = opts.Stdin
 	cmd.Stdout = opts.Stdout
 	cmd.Stderr = opts.Stderr
+	// Materialization and credential setup can take time after approval.
+	if opts.WorkRoot.home != "" {
+		fresh, err := recheckFixed(opts.WorkRoot)
+		if err == nil && (!fresh.Exists || fresh.Path != p.WorkingDir) {
+			err = ErrWorkRootChanged
+		}
+		if err != nil {
+			return out.fail(ClassPreLaunch, "work_root", err)
+		}
+	}
+	if err := recheckSession(p, cmd); err != nil {
+		return out.fail(ClassPreLaunch, "session_conflict", err)
+	}
+	select {
+	case <-x.stop:
+		return out.fail(ClassPreLaunch, "interrupted", errors.New("interrupted before the Host started"))
+	default:
+	}
+	// Only now is it certain that the Host starts.
 	if opts.OnHostStarting != nil {
 		opts.OnHostStarting()
 	}
 	process, runErr := runHostProcessFn(cmd)
-	out.Class = ClassHostProcess
-	out.Stage = "host"
 	out.Interrupted = process.Interrupted
 	if cmd.ProcessState != nil {
 		out.ExitCode = cmd.ProcessState.ExitCode()
 	}
-	if runErr != nil {
-		if _, ok := runErr.(*exec.ExitError); ok {
-			return out, nil
-		}
-		return failExecute(p, report, out, ClassInfra, "launch", runErr, false)
+	var exitErr *exec.ExitError
+	if runErr != nil && !errors.As(runErr, &exitErr) {
+		return out.fail(ClassInfra, "launch", runErr)
 	}
-	return out, nil
+	return out.fail(ClassHostProcess, "host", nil)
 }
 
-// failExecute records a pre-host or infrastructure failure. dropWorkspace is
-// for returns before the Execute defer; after the defer, wipe then delete.
-func failExecute(p Prepared, report compatibility.Report, out Outcome, class, stage string, err error, dropWorkspace bool) (Outcome, error) {
-	out.Class = class
-	out.Stage = stage
-	_ = writeRecord(p, report, out, err)
-	if dropWorkspace {
-		if derr := deleteWorkspaceAfterRun(p); derr != nil {
-			if qerr := quarantineAfterRun(p); qerr != nil {
-				return out, fmt.Errorf("%w (cleanup: %v; quarantine: %v)", err, derr, qerr)
+// recheckSession repeats the preflight on the final command. Codex is also
+// asked which tool servers it would load, with the arguments, environment and
+// folder it is about to get.
+func recheckSession(p Prepared, cmd *exec.Cmd) error {
+	err := adapter.CheckNameConflicts(adapter.PreflightInput{
+		HostID: p.HostID, WorkRoot: p.WorkingDir, UserHome: p.UserHome, AgentID: p.AgentID, SkillIDs: p.SkillIDs,
+	})
+	if err != nil || p.HostID != adapter.HostCodex || !adapter.CodexSessionArgs(cmd.Args) {
+		return err
+	}
+	return adapter.VerifyCodexSessionServers(cmd.Path, cmd.Args[1:], cmd.Env, cmd.Dir)
+}
+
+// finish saves Host login state, removes secrets, removes the run directory,
+// and writes the record once with the final result. A directory that cannot be
+// cleaned is moved to quarantine, never dropped silently.
+func (x *execution) finish(out Outcome, err error) (Outcome, error) {
+	if x.hostAuth {
+		if perr := finalizeHostAuth(x.p, x.opts.HostState); perr != nil {
+			out.HostStateSaveFailed = true
+			if x.opts.OnHostStateSaveFailure != nil {
+				x.opts.OnHostStateSaveFailure()
+			} else {
+				hostAuthNote(x.opts.Stderr, "save", perr)
 			}
 		}
+	}
+	if stage, cerr := x.cleanup(); cerr != nil {
+		clearLiveLock(x.p)
+		if qerr := quarantineAfterRun(x.p); qerr != nil {
+			cerr = fmt.Errorf("%w (quarantine: %v)", cerr, qerr)
+		}
+		err = out.fail(ClassInfra, stage, withCause(err, cerr))
+	}
+	if rerr := writeRecord(x.p, x.report, out, err); rerr != nil && err == nil {
+		err = out.fail(ClassInfra, "record", rerr)
 	}
 	return out, err
 }
 
-// abortAfterSecretWrite restores placeholders after a pre-launch failure that
-// may have already written secret values. Wipe failure must not fall through
-// to delete: isolate or keep the debris.
-func abortAfterSecretWrite(p Prepared, report compatibility.Report, out Outcome, plan adapter.NativeProjectionPlan, values map[string]string, cause error, stage string) (Outcome, error) {
-	if werr := wipeSecretsAfterRun(p, plan, values); werr != nil {
-		out.Class = ClassInfra
-		out.Stage = "wipe_secrets"
-		err := fmt.Errorf("%w: %v", ErrSecretWipe, werr)
-		if cause != nil {
-			err = fmt.Errorf("%w (%v)", err, cause)
+func (x *execution) cleanup() (stage string, err error) {
+	if x.overlaid {
+		if err := wipeSecretsAfterRun(x.p, x.plan, x.secrets); err != nil {
+			return "wipe_secrets", fmt.Errorf("%w: %v", ErrSecretWipe, err)
 		}
-		_ = writeRecord(p, report, out, err)
-		if qerr := quarantineAfterRun(p); qerr != nil {
-			return out, fmt.Errorf("%w (quarantine: %v)", err, qerr)
+		// The baselines only serve recovery of a run that was not wiped.
+		if err := os.RemoveAll(secretBaselineDir(x.p.Root)); err != nil {
+			return "cleanup", fmt.Errorf("%w: %v", ErrWorkspaceCleanup, err)
 		}
-		return out, err
 	}
-	return failExecute(p, report, out, ClassInfra, stage, cause, true)
+	// The live lock goes away with the directory.
+	if err := deleteWorkspaceAfterRun(x.p); err != nil {
+		return "cleanup", fmt.Errorf("%w: %v", ErrWorkspaceCleanup, err)
+	}
+	return "", nil
+}
+
+// withCause keeps the earlier failure visible next to a cleanup failure.
+func withCause(cause, err error) error {
+	if cause == nil {
+		return err
+	}
+	return fmt.Errorf("%w (after: %w)", err, cause)
+}
+
+// EarlierFailure returns the failure that came before a cleanup failure.
+func EarlierFailure(err error) error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		if errs := joined.Unwrap(); len(errs) == 2 {
+			return errs[1]
+		}
+	}
+	return nil
+}
+
+func lookupEnv(getenv func(string) string, key string) string {
+	if getenv == nil {
+		return os.Getenv(key)
+	}
+	return getenv(key)
 }
 
 // RejectNativeArgs is the V0 fail-closed allowlist (empty).

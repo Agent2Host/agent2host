@@ -54,9 +54,10 @@ func TestCodeReviewerDefaultNetworkDeny(t *testing.T) {
 	run := registerOfficial(t, "dev-studio", "code-reviewer")
 	reg := committed.New(foundLook(), stubVersion)
 	want := map[string]string{
-		adapter.HostClaudeCode: "allowed_with_warnings",
-		adapter.HostKiro:       "allowed_with_warnings",
-		adapter.HostCodex:      "allowed_with_warnings",
+		adapter.HostClaudeCode:     "allowed_with_warnings",
+		adapter.HostKiro:           "allowed_with_warnings",
+		adapter.HostCodex:          "allowed_with_warnings",
+		adapter.HostAntigravityCLI: "allowed_with_warnings",
 	}
 	for host, decision := range want {
 		out, err := adapter.RunPipeline(reg, host, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
@@ -73,17 +74,40 @@ func TestCodeReviewerDefaultNetworkDeny(t *testing.T) {
 func TestWebResearcherNetworkAllow(t *testing.T) {
 	run := registerOfficial(t, "research-lab", "web-researcher")
 	reg := committed.New(foundLook(), stubVersion)
-	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro} {
+	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI} {
 		out, err := adapter.RunPipeline(reg, host, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
 		if err != nil {
 			t.Fatalf("%s: %v", host, err)
 		}
 		if out.Report.Decision == "refused" {
-			t.Fatalf("%s web-researcher refused: perms=%+v appr=%+v",
-				host, out.Report.Security.Permissions, out.Report.Security.Approvals)
+			t.Fatalf("%s web-researcher must start with session-only contexts, got %s perms=%+v iso=%+v",
+				host, out.Report.Decision, out.Report.Security.Permissions, out.Report.Security.ContextIsolation)
 		}
 		if out.Report.Security.Permissions.ReasonCode == "permission_overgrant" {
 			t.Fatalf("%s treated network allow as overgrant: %+v", host, out.Report.Security.Permissions)
+		}
+	}
+}
+
+func TestReleaseNotesOmittedIsolationIsUsable(t *testing.T) {
+	run := registerOfficial(t, "dev-studio", "release-notes")
+	reg := committed.New(foundLook(), stubVersion)
+	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI} {
+		out, err := adapter.RunPipeline(reg, host, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
+		if err != nil {
+			t.Fatalf("%s: %v", host, err)
+		}
+		if out.Report.Decision == "refused" {
+			t.Fatalf("%s release-notes omitted isolation must not refuse, got %s iso=%+v mcp=%+v",
+				host, out.Report.Decision, out.Report.Security.ContextIsolation, out.Report.Security.MCPToolIsolation)
+		}
+		for _, it := range out.Report.Capabilities.Context.Items {
+			if it.Isolation != "none" {
+				t.Fatalf("%s omitted isolation reported %q", host, it.Isolation)
+			}
+		}
+		if len(out.Report.Security.ContextIsolation.Items) != 0 {
+			t.Fatalf("%s omitted isolation invented a required gate: %+v", host, out.Report.Security.ContextIsolation)
 		}
 	}
 }
@@ -97,6 +121,13 @@ func TestDeployGuardSandbox(t *testing.T) {
 	}
 	if out.Report.Decision != "refused" {
 		t.Fatalf("kiro deploy-guard must refuse, got %s sbx=%+v", out.Report.Decision, out.Report.Security.Sandbox)
+	}
+	out, err = adapter.RunPipeline(reg, adapter.HostAntigravityCLI, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Decision != "refused" {
+		t.Fatalf("antigravity deploy-guard must refuse required sandbox, got %s sbx=%+v", out.Report.Decision, out.Report.Security.Sandbox)
 	}
 	out, err = adapter.RunPipeline(reg, adapter.HostCodex, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
 	if err != nil {
@@ -130,7 +161,7 @@ func TestProjectRejectsTamperedAssessIntent(t *testing.T) {
 func TestMCPIsolationHostEnforcedWhenPlanned(t *testing.T) {
 	run := registerOfficial(t, "dev-studio", "code-reviewer")
 	reg := committed.New(foundLook(), stubVersion)
-	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex} {
+	for _, host := range []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI} {
 		ev, err := adapter.EvaluatePipeline(reg, host, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
 		if err != nil {
 			t.Fatal(err)
@@ -142,11 +173,8 @@ func TestMCPIsolationHostEnforcedWhenPlanned(t *testing.T) {
 			t.Fatalf("%s: expected mcp_tool_isolation items", host)
 		}
 		for _, it := range ev.Report.Security.MCPToolIsolation.Items {
-			if it.Enforcement != "host_enforced" {
-				t.Fatalf("%s server %s: want host_enforced, got %+v", host, it.ServerID, it)
-			}
-			if it.RequirementResult != "satisfied" {
-				t.Fatalf("%s server %s: %+v", host, it.ServerID, it)
+			if it.Scope != "agent" || it.Enforcement != "host_enforced" || it.RequirementResult != "satisfied" {
+				t.Fatalf("%s server %s: want host_enforced isolation, got %+v", host, it.ServerID, it)
 			}
 		}
 	}

@@ -47,9 +47,9 @@ func TestPermissionsCeilingNetworkAllow(t *testing.T) {
 	}
 }
 
-func TestCodexApprovalGateUsableForAlways(t *testing.T) {
-	if got := codex.ApprovalGateVsDeclared("always"); got != "equal" {
-		t.Fatalf("authorized shell must stay usable, got %q", got)
+func TestCodexApprovalGateWeakerForAlways(t *testing.T) {
+	if got := codex.ApprovalGateVsDeclared("always"); got != "weaker" {
+		t.Fatalf("Codex has no policy that asks every time, got %q", got)
 	}
 }
 

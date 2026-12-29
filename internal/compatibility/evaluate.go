@@ -316,7 +316,7 @@ func evalContexts(reqs []ContextReq, facts []ContextAssess) ContextCollection {
 			iso = f.Isolation
 		}
 		if iso == "" {
-			iso = "required"
+			iso = "none"
 		}
 		ord := evalOrdinary(OrdinaryAssess{Support: f.Support, Scope: f.Scope, Confidence: f.Confidence})
 		items = append(items, ContextItem{
@@ -517,6 +517,13 @@ func evalContextIsolation(facts []IsolationAssess) []ContextIsolationItem {
 		if tooBroad(f.Scope) {
 			it.RequirementResult = resultUnsatisfied
 			it.ReasonCode = "isolation_too_broad"
+		} else if f.Support == "unknown" || f.Support == "" || f.Confidence == "unknown" || f.Confidence == "" ||
+			f.Enforcement == "unknown" || f.Enforcement == "" {
+			it.RequirementResult = resultUnknown
+			it.ReasonCode = "insufficient_evidence"
+		} else if f.Enforcement == "none" || f.Enforcement == "prompt_only" {
+			it.RequirementResult = resultUnsatisfied
+			it.ReasonCode = "acceptance_failed"
 		} else {
 			it.RequirementResult = resultSatisfied
 		}
@@ -606,10 +613,10 @@ func evalSecrets(reqs []SecretReq, facts []SecretAssess) []SecretIsolationItem {
 }
 
 func omitIsolatedContexts(r *Report, isol []ContextIsolationItem) {
-	fail := map[string]bool{}
+	fail := map[string]ContextIsolationItem{}
 	for _, it := range isol {
 		if it.RequirementResult != resultSatisfied {
-			fail[it.Path] = true
+			fail[it.Path] = it
 		}
 	}
 	if len(fail) == 0 {
@@ -617,12 +624,20 @@ func omitIsolatedContexts(r *Report, isol []ContextIsolationItem) {
 	}
 	changed := false
 	for i, it := range r.Capabilities.Context.Items {
-		if fail[it.Path] {
+		iso, ok := fail[it.Path]
+		if !ok {
+			continue
+		}
+		if iso.RequirementResult == resultUnknown {
+			r.Capabilities.Context.Items[i].RequirementResult = resultUnknown
+			r.Capabilities.Context.Items[i].Disposition = dispOmit
+			r.Capabilities.Context.Items[i].ReasonCode = "insufficient_evidence"
+		} else {
 			r.Capabilities.Context.Items[i].RequirementResult = resultUnsatisfied
 			r.Capabilities.Context.Items[i].Disposition = dispOmit
 			r.Capabilities.Context.Items[i].ReasonCode = "isolation_too_broad"
-			changed = true
 		}
+		changed = true
 	}
 	if changed {
 		r.Capabilities.Context.Summary = summarizeContexts(r.Capabilities.Context.Items)

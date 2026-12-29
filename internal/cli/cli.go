@@ -32,6 +32,10 @@ func SetCheckHostsForTest(r *adapter.Registry) func() {
 
 // Main runs the a2h CLI. args[0] is the program name.
 func Main(args []string, stdout, stderr io.Writer) int {
+	// Kiro calls this from inside a session; it is not a user command.
+	if len(args) == 3 && args[1] == adapter.WriteGuardCommand {
+		return cmdWriteGuard(args[2], os.Stdin, stderr)
+	}
 	f, err := parseArgs(args[1:])
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -100,13 +104,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return cmdInspect(home, f.rest[0], f.jsonOut, stdout, stderr)
 	case "check":
 		if len(f.rest) != 1 || f.host == "" {
-			fmt.Fprintln(stderr, "usage: a2h check <system-id>/<agent-id> --host <host> [--project dir]")
+			fmt.Fprintln(stderr, "usage: a2h check <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read]")
 			return ExitUsage
 		}
 		return cmdCheck(home, f.rest[0], f.host, f.project, f.requireStrictRead, f.jsonOut, stdout, stderr)
 	case "run":
 		if len(f.rest) < 1 || f.host == "" {
-			fmt.Fprintln(stderr, "usage: a2h run <system-id>/<agent-id> --host <host> [--project dir] [--verbose] [--accept-warnings] [-- <native args>]")
+			fmt.Fprintln(stderr, "usage: a2h run <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose] [--accept-warnings] [-- <native args>]")
 			return ExitUsage
 		}
 		return cmdRun(home, f.rest[0], f.rest[1:], f.host, f.project, f.requireStrictRead, f.jsonOut, f.verbose, f.acceptWarnings, stdout, stderr)
@@ -159,13 +163,13 @@ Commands:
   list
   inspect <system-id>/<agent-id>
   check   <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read]
-  run     <system-id>/<agent-id> --host <host> [--project dir] [--verbose] [--accept-warnings]
+  run     <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose] [--accept-warnings]
   remove  <system-id>
   clean   [--runtime] [--quarantine] [--host-state --host <id>] [--dry-run]
   version
   help
 
-Hosts: claude-code, kiro, codex
+Hosts: antigravity-cli, claude-code, kiro, codex
 
 The host working folder is the work root declared by the Agent System,
 not the folder you registered from. See the README.
@@ -204,7 +208,7 @@ Reports whether that host can start this agent. Does not launch the host.
 Does not create a missing fixed work root.
 `,
 	"run": `Usage:
-  a2h run <system-id>/<agent-id> --host <host> [--project dir] [--verbose] [--accept-warnings]
+  a2h run <system-id>/<agent-id> --host <host> [--project dir] [--require-strict-read] [--verbose] [--accept-warnings]
 
 Starts the host in the work root declared by the Agent System.
 --project is only valid when work_root.mode is invocation.
@@ -410,6 +414,14 @@ func resolveAndPrintWorkRoot(run *space.ResolvedAgentRun, project string, stderr
 	return res, nil
 }
 
+// withSession tells the preflight where the Host will start and whose home it
+// uses. check and run must look at the same places.
+func withSession(pctx adapter.ProjectionContext, root runtime.WorkRootResolution) adapter.ProjectionContext {
+	pctx.SessionWorkRoot = root.Path
+	pctx.UserHome, _ = os.UserHomeDir()
+	return pctx
+}
+
 func exitWorkRoot(err error) int {
 	if errors.Is(err, runtime.ErrWorkRootProject) || errors.Is(err, runtime.ErrWorkRootBadRel) {
 		return ExitUsage
@@ -551,7 +563,8 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 		return exitSpaceOrRegistry(err)
 	}
 	policy := adapter.RunPolicy{RequireStrictRead: requireStrictRead}
-	if _, err := resolveAndPrintWorkRoot(run, project, stderr); err != nil {
+	workRoot, err := resolveAndPrintWorkRoot(run, project, stderr)
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitWorkRoot(err)
 	}
@@ -560,6 +573,7 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 		fmt.Fprintln(stderr, err)
 		return ExitPrecondition
 	}
+	pctx = withSession(pctx, workRoot)
 	out, err := adapter.RunPipeline(checkHosts, host, run, pctx, Version, policy)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -574,20 +588,19 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 		fmt.Fprintf(stdout, "activation: %s\n", out.Report.Activation.Mode)
 		fmt.Fprintf(stdout, "host:       %s %s\n", out.Report.Host.ID, out.Report.Host.Version)
 		fmt.Fprintf(stdout, "subject:    %s/%s\n", out.Report.Subject.SystemID, out.Report.Subject.AgentID)
+		printSharedCredentialNotice(stderr, out.Report)
 		if out.Plans != nil {
 			fmt.Fprintf(stdout, "plans:      %d files (not materialized)\n", len(out.Plans.Projection.Files))
 		}
 	}
 	printReadProtection(stderr, requireStrictRead, host, out.Report, pctx)
-	if evProbe, selErr := checkHosts.Select(host); selErr == nil {
-		if probe, probeErr := evProbe.Probe(); probeErr == nil && probe.Found && !probe.Capabilities.Satisfied() {
-			fmt.Fprintf(stderr, "this Host is missing required launch capabilities: %s\n", strings.Join(probe.Capabilities.Missing, ", "))
-		}
+	if out.Probe.Found && !out.Probe.Capabilities.Satisfied() {
+		fmt.Fprintf(stderr, "this Host is missing required launch capabilities: %s\n", strings.Join(out.Probe.Capabilities.Missing, ", "))
 	}
-	if !adapter.HostVersionVerified(host, out.Report.Host.Version) && out.Report.Host.Version != "" && out.Report.Host.Version != "unknown" {
-		fmt.Fprintf(stderr, "host version %q is outside the historically verified family; launch still depends on discovered capabilities\n", out.Report.Host.Version)
-	}
+	printHostLimitNotices(stderr, host, run, out.Report)
+	printUnverifiedVersionWarning(stderr, host, out.Report.Host.Version)
 	if out.Report.Decision == "refused" {
+		printCheckRefusal(stderr, host, out)
 		return ExitRefused
 	}
 	return ExitOK
@@ -631,6 +644,7 @@ func cmdRun(home, target string, nativeArgs []string, host, project string, requ
 		fmt.Fprintln(stderr, err)
 		return ExitPrecondition
 	}
+	pctx = withSession(pctx, root)
 	auth, report, err := AuthorizeExecute(AuthorizeOpts{
 		Registry:          checkHosts,
 		Host:              host,
@@ -647,6 +661,13 @@ func cmdRun(home, target string, nativeArgs []string, host, project string, requ
 	if err != nil {
 		if jsonOut && (report.Decision == "refused" || report.SchemaVersion != "") {
 			_ = writeJSON(stdout, stderr, runJSON{SchemaVersion: executionContract, Kind: "run", Report: report})
+			if report.Decision == "refused" {
+				if reason := refuseReasonFromError(err); reason != "" {
+					fmt.Fprintf(stderr, "Reason: %s\n", reason)
+				} else {
+					printReportRefusalReasons(stderr, report)
+				}
+			}
 		} else if !jsonOut {
 			renderRunAuthorizationFailure(stdout, stderr, report, err, verbose)
 		}
@@ -671,6 +692,7 @@ func cmdRun(home, target string, nativeArgs []string, host, project string, requ
 		hostState = a.HostState()
 	}
 	out, err := runtime.Execute(prep, auth, report, runtime.ExecOpts{
+		WorkRoot:  root,
 		Stdin:     os.Stdin,
 		Stdout:    hostOut,
 		Stderr:    hostErr,

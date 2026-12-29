@@ -126,6 +126,57 @@ func TestResolveWorkRootFixedRejectsEscapingSymlink(t *testing.T) {
 	}
 }
 
+func TestResolveWorkRootFixedRejectsEscapingParentSymlink(t *testing.T) {
+	home := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(outside, "Events"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(home, "Desktop")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ResolveWorkRoot(decode.WorkRoot{Mode: decode.WorkRootFixed, PathFromHome: "Desktop/Events"}, "", t.TempDir(), home)
+	if !errors.Is(err, ErrWorkRootSymlink) && !errors.Is(err, ErrWorkRootEscape) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestResolveWorkRootFixedRejectsEscapingParentForMissingPath(t *testing.T) {
+	home := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(home, "Desktop")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ResolveWorkRoot(decode.WorkRoot{Mode: decode.WorkRootFixed, PathFromHome: "Desktop/Events"}, "", t.TempDir(), home)
+	if !errors.Is(err, ErrWorkRootSymlink) && !errors.Is(err, ErrWorkRootEscape) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestEnsureWorkRootRechecksSwappedParentSymlink(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "Desktop"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveWorkRoot(decode.WorkRoot{Mode: decode.WorkRootFixed, PathFromHome: "Desktop/Events"}, "", t.TempDir(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(home, "Desktop")); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(home, "Desktop")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureWorkRoot(got); !errors.Is(err, ErrWorkRootSymlink) && !errors.Is(err, ErrWorkRootEscape) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "Events")); err == nil {
+		t.Fatal("must not create a work root outside the home directory")
+	}
+}
+
 func TestEnsureInvocationMissing(t *testing.T) {
 	_, err := EnsureWorkRoot(WorkRootResolution{Mode: decode.WorkRootInvocation, Path: filepath.Join(t.TempDir(), "nope")})
 	if !errors.Is(err, ErrWorkRootMissing) {
@@ -141,5 +192,44 @@ func TestNilDeclIsInvocation(t *testing.T) {
 	}
 	if got.Mode != decode.WorkRootInvocation {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestFixedRootCannotChangeAfterAuthorization(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		home, external := t.TempDir(), t.TempDir()
+		inside := filepath.Join(home, "inside")
+		if err := os.Mkdir(inside, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if existing {
+			for _, dir := range []string{inside, external} {
+				if err := os.Mkdir(filepath.Join(dir, "notes"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		alias := filepath.Join(home, "alias")
+		if err := os.Symlink(inside, alias); err != nil {
+			t.Fatal(err)
+		}
+		root, err := resolveFixed("alias/notes", home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(alias); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(external, alias); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnsureWorkRoot(root); !errors.Is(err, ErrWorkRootSymlink) {
+			t.Fatalf("swapped parent accepted: %v", err)
+		}
+		if !existing {
+			if _, err := os.Stat(filepath.Join(external, "notes")); !os.IsNotExist(err) {
+				t.Fatal("created outside home")
+			}
+		}
 	}
 }

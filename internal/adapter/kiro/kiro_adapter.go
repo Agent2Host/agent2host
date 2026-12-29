@@ -64,17 +64,15 @@ func (a *kiroAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeRe
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, adapter.ErrNilRun
 	}
 	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP(SOPRel), adapter.SkillDir(SkillsDirRel), adapter.DestNativeHome)
-	files = append(files, adapter.ProjectionFile{
-		RelPath:     AgentsDirRel + "/" + run.AgentID + ".json",
-		Class:       adapter.DestNativeHome,
-		Content:     kiroAgentJSON(run),
-		FromContent: run.SOP,
-	})
+	files = adapter.AppendSessionFileHints(files, []string{SOPRel}, run, report)
 	lp := adapter.Launch(probe, "kiro:--agent")
 	files, lp = projectKiro(run, report, files, lp, probe.Capabilities.Dialect)
-	lp.Secrets = kiroSecretRefs(run)
+	lp.Secrets = kiroSecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
-	np := adapter.NativeProjectionPlan{HostID: adapter.HostKiro, Files: files}
+	np := adapter.NativeProjectionPlan{HostID: adapter.HostKiro, Files: files, Layout: &adapter.DeliveryLayout{
+		SOPRel: SOPRel, SkillsDir: SkillsDirRel, HintsRel: AgentsDirRel + "/" + run.AgentID + ".json",
+		HooksRel: AgentsDirRel + "/" + run.AgentID + ".json", MCPRel: AgentsDirRel + "/" + run.AgentID + ".json",
+	}}
 	intent := kiroIntent(run, probe)
 	if err := ReconcilePlans(run, intent, report, np, lp, pctx); err != nil {
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, err
@@ -82,8 +80,8 @@ func (a *kiroAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeRe
 	return np, lp, nil
 }
 
-func kiroSecretRefs(run *space.ResolvedAgentRun) []adapter.SecretRef {
-	refs := adapter.SecretRefs(run)
+func kiroSecretRefs(run *space.ResolvedAgentRun, report compatibility.Report) []adapter.SecretRef {
+	refs := adapter.SecretRefs(run, report)
 	for i := range refs {
 		if !adapter.HostProcessConsumer(refs[i].Consumer) {
 			refs[i].DeliverProcessEnv = true
@@ -95,16 +93,17 @@ func kiroSecretRefs(run *space.ResolvedAgentRun) []adapter.SecretRef {
 func kiroProFile(probe adapter.ProbeResult) adapter.Profile {
 	sandboxSupport, sandboxEnforce := "unsupported", "none"
 	if probe.Capabilities.Dialect == adapter.DialectKiroAgentJSONV3 {
-		sandboxSupport, sandboxEnforce = "mapped", "host_enforced"
+		sandboxSupport, sandboxEnforce = "mapped", "unknown"
 	}
 	return adapter.Profile{
 		ActivationMode: "primary_native",
 		SOPSupport:     "mapped", SkillSupport: "mapped", ContextSupport: "mapped",
 		MCPSupport: "mapped", HookSupport: "mapped",
-		IsolationScope: "agent", IsolationEnforce: "host_enforced",
+		IsolationScope: "agent", IsolationEnforce: "agent2host_enforced",
 		MCPToolIsolationEnforce: "host_enforced",
 		ApprovalGate:            "equal", ApprovalEnforce: "host_enforced",
-		// CLI 2.x has no OS sandbox. V3 local sessions can enforce sandbox.json.
+		// CLI 2.x has no OS sandbox. CLI 3.x reads sandbox.json, but no real
+		// session has shown that it is enforced, so it stays unknown.
 		SandboxSupport: sandboxSupport, SandboxEnforce: sandboxEnforce,
 		OutputSchemaSupport: "mapped", OutputValEnforce: "none",
 	}

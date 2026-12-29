@@ -13,6 +13,8 @@ type ProbeResult struct {
 	Executable   string
 	Found        bool
 	Capabilities CapabilitySnapshot
+	// Problem explains why an installed Host could not be inspected.
+	Problem string
 }
 
 // FixtureDriver returns canned Probe/Assessment facts. It is a test driver,
@@ -52,7 +54,7 @@ func (d FixtureDriver) Project(run *space.ResolvedAgentRun, probe ProbeResult, r
 	}
 	lp := Launch(probe, "fixture")
 	if run != nil {
-		lp.Secrets = SecretRefs(run)
+		lp.Secrets = SecretRefs(run, report)
 	}
 	return NativeProjectionPlan{HostID: d.Observed.HostID, Files: files}, lp, nil
 }

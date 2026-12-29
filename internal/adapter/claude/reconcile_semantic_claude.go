@@ -19,6 +19,7 @@ type ProjectedSettings struct {
 		Filesystem               *struct {
 			DenyRead  []string `json:"denyRead"`
 			AllowRead []string `json:"allowRead"`
+			DenyWrite []string `json:"denyWrite"`
 		} `json:"filesystem"`
 	} `json:"sandbox"`
 	Permissions *struct {
@@ -85,6 +86,15 @@ func reconcileSemanticClaude(run *space.ResolvedAgentRun, intent adapter.Control
 				return fmt.Errorf("%w: sandbox.filesystem must denyRead ~/ and allowRead . when layout is outside home", adapter.ErrSemanticMismatch)
 			}
 		}
+	}
+	// Shell commands bypass the Write and Edit rules, so a read-only run needs
+	// the sandbox to block the project folder as well.
+	var denyWrite []string
+	if set.Sandbox != nil && set.Sandbox.Filesystem != nil {
+		denyWrite = set.Sandbox.Filesystem.DenyWrite
+	}
+	if intent.Has(adapter.ControlPermissions) && !adapter.StringSetEqual(denyWrite, claudeDenyWrite(run)) {
+		return fmt.Errorf("%w: sandbox.filesystem.denyWrite does not match the declared write access", adapter.ErrSemanticMismatch)
 	}
 	if intent.Has(adapter.ControlPermissions) || intent.Has(adapter.ControlApprovals) {
 		if set.Permissions == nil {

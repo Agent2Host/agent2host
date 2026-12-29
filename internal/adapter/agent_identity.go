@@ -6,24 +6,25 @@ import (
 	"github.com/agent2host/agent2host/internal/space"
 )
 
-// namedAgentInstructionPrefix prepends identity the Host must honor in chat.
-// Used by mapped-activation Hosts (Kiro prompt, Codex developer_instructions).
+// namedAgentInstructionPrefix states which Agent the user started. It must read
+// as plain setup text: telling a Host to deny its own identity makes Kiro treat
+// the whole SOP as a prompt injection and refuse the task.
 func namedAgentInstructionPrefix(run *space.ResolvedAgentRun) string {
 	if run == nil {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("You are the Named Agent \"")
+	b.WriteString("The user started this session as the \"")
 	b.WriteString(run.AgentID)
-	b.WriteString("\". Do not identify as the default Host assistant (e.g. Codex, Kiro, Claude Code).\n")
+	b.WriteString("\" agent. If asked which agent this is, answer \"")
+	b.WriteString(run.AgentID)
+	b.WriteString("\".\n")
 	if run.Description != "" {
 		b.WriteString("Role: ")
 		b.WriteString(run.Description)
 		b.WriteByte('\n')
 	}
-	b.WriteString("You have read, write, shell, and MCP tools when configured. ")
-	b.WriteString("Use them when the user asks for file or shell operations; ")
-	b.WriteString("do not refuse solely because your primary role is answering questions.\n\n")
+	b.WriteString("Use the available file, shell, and MCP tools when the user's request needs them.\n\n")
 	return b.String()
 }
 

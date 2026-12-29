@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"io"
 
 	"github.com/agent2host/agent2host/internal/adapter"
@@ -34,20 +36,31 @@ func AuthorizeExecute(opts AuthorizeOpts) (*runtime.Authorization, compatibility
 	if err != nil {
 		return nil, compatibility.Report{}, err
 	}
+	if ev.Report.Decision == "refused" && ev.RefuseReason != "" {
+		return nil, ev.Report, fmt.Errorf("%w: %s", ErrExecuteRefused, ev.RefuseReason)
+	}
 	if opts.ShowStartNotice && ev.Report.Decision != "refused" {
 		printRunReadNotice(opts.Stderr, opts.RequireStrictRead, opts.Host, ev.Report, opts.Pctx)
+		printSharedCredentialNotice(opts.Stderr, ev.Report)
+		printUnverifiedVersionWarning(opts.Stderr, opts.Host, ev.Report.Host.Version)
 	}
+	// Shown with --json too: these are limits the user accepts by starting.
+	printHostLimitNotices(opts.Stderr, opts.Host, opts.Run, ev.Report)
 	acc, err := ConfirmWarnings(ev.Report, opts.AcceptWarnings, opts.TTY, opts.Stdin, opts.Stderr)
 	if err != nil {
 		return nil, ev.Report, err
 	}
 	plans, err := ev.Project(opts.Run, opts.Pctx)
 	if err != nil {
+		if errors.Is(err, adapter.ErrDeliveryIncomplete) {
+			ev.Report.Decision = "refused"
+			return nil, ev.Report, fmt.Errorf("%w: %s", ErrExecuteRefused, adapter.SafeRefuseReason(err))
+		}
 		return nil, ev.Report, err
 	}
-	if err := adapter.LoadCheck(ev.Probe, plans); err != nil {
+	if err := ev.CheckPlans(plans, opts.Pctx); err != nil {
 		ev.Report.Decision = "refused"
-		return nil, ev.Report, ErrExecuteRefused
+		return nil, ev.Report, fmt.Errorf("%w: %s", ErrExecuteRefused, adapter.SafeRefuseReason(err))
 	}
 	auth, err := MintAuthorization(ev.Report, plans, acc, opts.Host)
 	if err != nil {

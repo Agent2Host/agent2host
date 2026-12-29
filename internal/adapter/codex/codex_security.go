@@ -22,9 +22,14 @@ func PermissionsCeiling(run *space.ResolvedAgentRun) adapter.CeilingResult {
 	return adapter.ComparePermissions(run, adapter.SessionFacts{Network: SessionNetwork(run)})
 }
 
-// ApprovalGateVsDeclared reports whether authorized shell is usable.
-// Host asking less often than Source "always" is not a failure: authorized
-// work may run silently; extra Host prompts are also fine.
-func ApprovalGateVsDeclared(string) string {
-	return "equal"
+// ApprovalGateVsDeclared compares the Codex approval policy with the Agent's.
+// Codex has no policy that asks before every command: on-request runs
+// sandboxed commands without asking. That is weaker than "always".
+func ApprovalGateVsDeclared(shell string) string {
+	switch shell {
+	case "never", "on_boundary":
+		return "equal"
+	default:
+		return "weaker"
+	}
 }

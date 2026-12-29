@@ -23,7 +23,7 @@ func TestCleanDefaultSkipsRegistryHostStateQuarantine(t *testing.T) {
 	if err := os.MkdirAll(left, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := markRecovered(left); err != nil {
+	if err := markRun(left, recoveredMarkName); err != nil {
 		t.Fatal(err)
 	}
 	unsafe := filepath.Join(home, runsDirName, "unsafe")
@@ -60,7 +60,7 @@ func TestCleanDryRunDoesNotMutate(t *testing.T) {
 	if err := os.MkdirAll(left, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := markRecovered(left); err != nil {
+	if err := markRun(left, recoveredMarkName); err != nil {
 		t.Fatal(err)
 	}
 	res, err := Clean(home, CleanOpts{DryRun: true})
@@ -228,11 +228,8 @@ func TestRecoverLeftoversSkipsLiveAndUsesBaselineWhenPresent(t *testing.T) {
 	if len(rep.Recovered) != 1 || rep.Recovered[0] != p.RunID {
 		t.Fatalf("after unlock, baseline run should restore: %+v", rep)
 	}
-	if _, err := os.Stat(p.Root); err != nil {
-		t.Fatal("restored secret-bearing run stays until clean")
-	}
-	if !runHasMark(p.Root, recoveredMarkName) {
-		t.Fatal("restored run must be marked recovered")
+	if _, err := os.Stat(p.Root); !os.IsNotExist(err) {
+		t.Fatalf("recovered run must be deleted like a normal exit: %v", err)
 	}
 }
 
@@ -435,7 +432,7 @@ func TestExecuteDeleteFailureIsNotSuccess(t *testing.T) {
 	if _, err := os.Stat(p.Root); err != nil {
 		t.Fatal("delete+quarantine failure must keep the run dir")
 	}
-	if runHasMark(p.Root, finalizedMarkName) {
+	if runHasMark(p.Root, "finalized") {
 		t.Fatal("kept debris must not be marked finalized")
 	}
 	res, err := Clean(home, CleanOpts{})
@@ -492,7 +489,7 @@ func TestExecuteOverlayWipeFailureKeepsDebris(t *testing.T) {
 	if _, err := os.Stat(p.Root); err != nil {
 		t.Fatal("overlay wipe+quarantine failure must keep the run dir")
 	}
-	if runHasMark(p.Root, finalizedMarkName) {
+	if runHasMark(p.Root, "finalized") {
 		t.Fatal("unrecovered secret debris must not be marked finalized")
 	}
 	body, err := os.ReadFile(filepath.Join(p.Private, relOK))

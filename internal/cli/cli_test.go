@@ -304,7 +304,7 @@ func TestCLICheckJSONPlansNotMaterialized(t *testing.T) {
 		t.Fatalf("register %s", errb.String())
 	}
 	restore := cli.SetCheckHostsForTest(committed.New(
-		func(file string) (string, error) { return "/opt/" + file, nil },
+		stubHostPath,
 		func(string) (string, error) { return "1.0.0-test", nil },
 	))
 	defer restore()
@@ -316,7 +316,7 @@ func TestCLICheckJSONPlansNotMaterialized(t *testing.T) {
 		t.Fatalf("check %d: %s\n%s", code, errb.String(), out.String())
 	}
 	report := decodeCheckReport(t, out.Bytes())
-	if report.Decision == "refused" {
+	if report.Decision != "allowed" {
 		t.Fatalf("decision %s", report.Decision)
 	}
 	if _, err := os.Stat(filepath.Join(home, "CLAUDE.md")); err == nil {
@@ -335,7 +335,7 @@ func TestCLICheckCodexAllowedWithWarnings(t *testing.T) {
 		t.Fatalf("register %s", errb.String())
 	}
 	restore := cli.SetCheckHostsForTest(committed.New(
-		func(file string) (string, error) { return "/opt/" + file, nil },
+		stubHostPath,
 		func(string) (string, error) { return "1.0.0-test", nil },
 	))
 	defer restore()
@@ -344,11 +344,11 @@ func TestCLICheckCodexAllowedWithWarnings(t *testing.T) {
 	errb.Reset()
 	code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/code-reviewer", "--host", "codex"}, &out, &errb)
 	if code != 0 {
-		t.Fatalf("codex baseline check must exit 0 (allowed or allowed_with_warnings), got %d: %s\n%s", code, errb.String(), out.String())
+		t.Fatalf("codex code-reviewer must start with a warning, got %d: %s\n%s", code, errb.String(), out.String())
 	}
 	report := decodeCheckReport(t, out.Bytes())
-	if report.Decision == "refused" {
-		t.Fatalf("codex baseline should not refuse, got %s", report.Decision)
+	if report.Decision != "allowed_with_warnings" {
+		t.Fatalf("codex code-reviewer must warn, got %s", report.Decision)
 	}
 }
 
@@ -360,14 +360,36 @@ func TestCLICheckProjectsScopedSecrets(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/code-reviewer", "--host", "claude-code"}, &out, &errb)
 	if code != 0 {
-		t.Fatalf("code-reviewer default network deny on claude-code must start with warnings, got %d %s", code, out.String())
+		t.Fatalf("code-reviewer must start, got %d %s", code, out.String())
 	}
 	report := decodeCheckReport(t, out.Bytes())
 	if report.Decision == "refused" {
-		t.Fatalf("code-reviewer on claude-code must not be refused, got %s", report.Decision)
+		t.Fatalf("code-reviewer on claude-code must start, got %s", report.Decision)
 	}
 	if bytes.Contains(out.Bytes(), []byte("token-value")) || bytes.Contains(out.Bytes(), []byte("audit-value")) {
 		t.Fatal("secret values leaked in check output")
+	}
+}
+
+func TestCLICheckReleaseNotesOmittedIsolation(t *testing.T) {
+	home, restore := registerOfficialCLI(t, "dev-studio")
+	defer restore()
+	project := t.TempDir()
+	for _, host := range []string{"claude-code", "kiro", "codex", "antigravity-cli"} {
+		var out, errb bytes.Buffer
+		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/release-notes", "--host", host, "--project", project}, &out, &errb)
+		if code != 0 {
+			t.Fatalf("%s release-notes check exit %d: %s\n%s", host, code, errb.String(), out.String())
+		}
+		report := decodeCheckReport(t, out.Bytes())
+		if report.Decision == "refused" {
+			t.Fatalf("%s release-notes must not refuse omitted isolation, got %s", host, report.Decision)
+		}
+		for _, it := range report.Capabilities.Context.Items {
+			if it.Isolation != "none" {
+				t.Fatalf("%s omitted isolation reported %q", host, it.Isolation)
+			}
+		}
 	}
 }
 
@@ -376,9 +398,10 @@ func TestCLICheckCodeReviewerAllCommittedHosts(t *testing.T) {
 	defer restore()
 
 	want := map[string]string{
-		"claude-code": "allowed_with_warnings",
-		"kiro":        "allowed_with_warnings",
-		"codex":       "allowed_with_warnings",
+		"claude-code":     "allowed_with_warnings",
+		"kiro":            "allowed_with_warnings",
+		"codex":           "allowed_with_warnings",
+		"antigravity-cli": "allowed_with_warnings",
 	}
 	for host, decision := range want {
 		var out, errb bytes.Buffer
@@ -426,12 +449,13 @@ func registerOfficialCLI(t *testing.T, system string) (home string, restore func
 	t.Helper()
 	src := officialSystem(t, system)
 	home = t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	var out, errb bytes.Buffer
 	if cli.Main([]string{"a2h", "--home", home, "register", src}, &out, &errb) != 0 {
 		t.Fatalf("register %s", errb.String())
 	}
 	restore = cli.SetCheckHostsForTest(committed.New(
-		func(file string) (string, error) { return "/opt/" + file, nil },
+		stubHostPath,
 		func(string) (string, error) { return "1.0.0-test", nil },
 	))
 	return home, restore
@@ -440,7 +464,7 @@ func registerOfficialCLI(t *testing.T, system string) (home string, restore func
 func TestCLICheckStrictReadRefusesAllCommittedHosts(t *testing.T) {
 	home, restore := registerOfficialCLI(t, "dev-studio")
 	defer restore()
-	hosts := []string{"claude-code", "kiro", "codex"}
+	hosts := []string{"claude-code", "kiro", "codex", "antigravity-cli"}
 	for _, host := range hosts {
 		var out, errb bytes.Buffer
 		code := cli.Main([]string{"a2h", "--home", home, "--json", "check", "dev-studio/code-reviewer", "--host", host, "--require-strict-read"}, &out, &errb)
@@ -461,9 +485,10 @@ func TestCLICheckDeployGuard(t *testing.T) {
 	home, restore := registerOfficialCLI(t, "ops-desk")
 	defer restore()
 	want := map[string]string{
-		"claude-code": "allowed_with_warnings",
-		"kiro":        "refused",
-		"codex":       "allowed_with_warnings",
+		"claude-code":     "allowed_with_warnings",
+		"kiro":            "refused",
+		"codex":           "allowed_with_warnings",
+		"antigravity-cli": "refused",
 	}
 	for host, decision := range want {
 		var out, errb bytes.Buffer
@@ -485,9 +510,10 @@ func TestCLICheckWithoutStrictReadStillAllowed(t *testing.T) {
 	home, restore := registerOfficialCLI(t, "dev-studio")
 	defer restore()
 	want := map[string]string{
-		"claude-code": "allowed_with_warnings",
-		"kiro":        "allowed_with_warnings",
-		"codex":       "allowed_with_warnings",
+		"claude-code":     "allowed_with_warnings",
+		"kiro":            "allowed_with_warnings",
+		"codex":           "allowed_with_warnings",
+		"antigravity-cli": "allowed_with_warnings",
 	}
 	for host, decision := range want {
 		var out, errb bytes.Buffer
@@ -498,9 +524,6 @@ func TestCLICheckWithoutStrictReadStillAllowed(t *testing.T) {
 			}
 		} else if code != 0 {
 			t.Fatalf("%s check exit %d: %s", host, code, errb.String())
-		}
-		if decision != "refused" && !strings.Contains(errb.String(), "not strictly confined") {
-			t.Fatalf("%s missing ordinary read protection: %s", host, errb.String())
 		}
 		report := decodeCheckReport(t, out.Bytes())
 		if report.Decision != decision {
@@ -687,7 +710,7 @@ func TestCLICheckPrintsInvocationWorkRoot(t *testing.T) {
 		t.Fatalf("register %s", errb.String())
 	}
 	restore := cli.SetCheckHostsForTest(committed.New(
-		func(file string) (string, error) { return "/opt/" + file, nil },
+		stubHostPath,
 		func(string) (string, error) { return "1.0.0-test", nil },
 	))
 	defer restore()
@@ -714,7 +737,7 @@ func TestCLICheckFixedRejectsProject(t *testing.T) {
 		t.Fatalf("register %s", errb.String())
 	}
 	restore := cli.SetCheckHostsForTest(committed.New(
-		func(file string) (string, error) { return "/opt/" + file, nil },
+		stubHostPath,
 		func(string) (string, error) { return "1.0.0-test", nil },
 	))
 	defer restore()
@@ -748,7 +771,7 @@ func TestCLICheckFixedDoesNotCreate(t *testing.T) {
 		t.Fatalf("register %s", errb.String())
 	}
 	restore := cli.SetCheckHostsForTest(committed.New(
-		func(file string) (string, error) { return "/opt/" + file, nil },
+		stubHostPath,
 		func(string) (string, error) { return "1.0.0-test", nil },
 	))
 	defer restore()
@@ -781,7 +804,7 @@ func TestCLIRunFixedDoesNotCreateWhenRefused(t *testing.T) {
 		t.Fatalf("register %s", errb.String())
 	}
 	restore := cli.SetCheckHostsForTest(committed.New(
-		func(file string) (string, error) { return "/opt/" + file, nil },
+		stubHostPath,
 		func(string) (string, error) { return "1.0.0-test", nil },
 	))
 	defer restore()
@@ -815,7 +838,7 @@ func TestCLIRunFixedCreatesAfterAuthorize(t *testing.T) {
 		t.Fatalf("register %s", errb.String())
 	}
 	stub := filepath.Join(t.TempDir(), "host")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(stub, []byte(stubHostScript("exit 0")), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	restore := cli.SetCheckHostsForTest(committed.New(

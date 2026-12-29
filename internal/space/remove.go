@@ -11,18 +11,22 @@ func (s *Space) Remove(systemID string) error {
 	}
 	defer func() { _ = unlock() }()
 
-	if err := s.registry.WithWrite(func(doc *registry.Document) error {
-		return registry.Delete(doc, systemID)
-	}); err != nil {
-		return err
-	}
-	keep := map[string]struct{}{}
-	doc, err := s.registry.Load()
-	if err != nil {
-		return err
-	}
-	for _, rec := range doc.Systems {
-		keep[rec.ActiveRevision] = struct{}{}
-	}
-	return s.store.GCUnreferenced(keep)
+	// Hold the registry lock from delete through GC so a concurrent Register
+	// cannot publish a revision that this keep-set has not yet observed.
+	return s.registry.WithLock(func() error {
+		if err := s.registry.WriteLocked(func(doc *registry.Document) error {
+			return registry.Delete(doc, systemID)
+		}); err != nil {
+			return err
+		}
+		keep := map[string]struct{}{}
+		doc, err := s.registry.Load()
+		if err != nil {
+			return err
+		}
+		for _, rec := range doc.Systems {
+			keep[rec.ActiveRevision] = struct{}{}
+		}
+		return s.store.GCUnreferenced(keep)
+	})
 }

@@ -40,7 +40,11 @@ func TestAcceptanceWebResearcherAllowedOnClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out.Report.Decision == "refused" {
-		t.Fatalf("web-researcher refused: %+v", out.Report)
+		t.Fatalf("web-researcher must start: %+v", out.Report.Security)
+	}
+	if len(out.Report.Security.ContextIsolation.Items) == 0 ||
+		out.Report.Security.ContextIsolation.Items[0].RequirementResult != "satisfied" {
+		t.Fatalf("context isolation must report satisfied: %+v", out.Report.Security.ContextIsolation)
 	}
 }
 

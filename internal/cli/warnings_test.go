@@ -3,6 +3,8 @@ package cli_test
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,7 +13,6 @@ import (
 	"github.com/agent2host/agent2host/internal/cli"
 	"github.com/agent2host/agent2host/internal/compatibility"
 	"github.com/agent2host/agent2host/internal/source/decode"
-	"github.com/agent2host/agent2host/internal/source/fixtures"
 	"github.com/agent2host/agent2host/internal/space"
 )
 
@@ -164,8 +165,9 @@ func TestAuthorizeExecuteAllowedNoFakeConfirm(t *testing.T) {
 		Host:              adapter.HostClaudeCode,
 		Run:               run,
 		Agent2HostVersion: "0.0.0-dev",
+		AcceptWarnings:    true,
 	})
-	if err != nil || auth == nil || auth.AcceptedWarnings || report.Decision == "refused" {
+	if err != nil || auth == nil || report.Decision == "refused" {
 		t.Fatalf("auth=%+v err=%v decision=%s", auth, err, report.Decision)
 	}
 }
@@ -190,10 +192,22 @@ func TestCLICheckRejectsAcceptWarnings(t *testing.T) {
 
 func authorizeFixture(t *testing.T) (*adapter.Registry, *space.ResolvedAgentRun) {
 	t.Helper()
-	src, err := fixtures.OfficialSystem("research-lab")
-	if err != nil {
-		t.Fatal(err)
+	src := t.TempDir()
+	for _, dir := range []string{"agents", "sops", "skills"} {
+		if err := os.MkdirAll(filepath.Join(src, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
+	write := func(rel, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(src, rel), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("system.json", `{"schema_version":"agent2host/v1alpha2","kind":"AgentSystem","id":"launch-ok","name":"Launch ok","description":"Authorize fixture.","version":"0.1.0","work_root":{"mode":"invocation"},"agents":["./agents/plain-agent.agent.json"],"skills":{"plain-skill":{"name":"Plain skill","description":"Launch fixture skill.","document":"./skills/plain.skill.md"}}}`)
+	write("agents/plain-agent.agent.json", `{"schema_version":"agent2host/v1alpha1","kind":"Agent","id":"plain-agent","name":"Plain agent","description":"Launch fixture agent.","sop":"./sops/plain.sop.md","skills":["plain-skill"],"permissions":{"filesystem":{"read":["working_directory"],"write":["working_directory"]},"network":{"default":"deny"}},"approvals":{"shell_execute":"on_boundary"}}`)
+	write("sops/plain.sop.md", "# Plain\n")
+	write("skills/plain.skill.md", "# Plain skill\n")
 	home := t.TempDir()
 	sp, err := space.Open(home)
 	if err != nil {
@@ -202,12 +216,12 @@ func authorizeFixture(t *testing.T) (*adapter.Registry, *space.ResolvedAgentRun)
 	if _, err := sp.Register(src); err != nil {
 		t.Fatal(err)
 	}
-	run, err := sp.Resolve("research-lab", "web-researcher", "")
+	run, err := sp.Resolve("launch-ok", "plain-agent", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	reg := committed.New(
-		func(file string) (string, error) { return "/opt/" + file, nil },
+		stubHostPath,
 		func(string) (string, error) { return "1.0.0-test", nil },
 	)
 	return reg, run

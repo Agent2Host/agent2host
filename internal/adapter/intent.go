@@ -42,6 +42,17 @@ const PrivateToken = "$A2H_PRIVATE"
 // HomeToken is replaced by Runtime with the Agent2Host home (--home / A2H_HOME).
 const HomeToken = "$A2H_HOME"
 
+// WorkingDirToken is replaced by Runtime with the approved work root at Execute.
+const WorkingDirToken = "$A2H_WORKDIR"
+
+// UserHomeToken is replaced by Runtime with the user's HOME directory.
+// Codex keeps login in $HOME/.codex while a per-run HOME holds session skills.
+const UserHomeToken = "$A2H_USER_HOME"
+
+// RunIDToken is replaced by Runtime with the random id of this run. It is not a
+// path; it makes a name that no file outside the session can already have.
+const RunIDToken = "$A2H_RUN_ID"
+
 // HostAuthDirName is the legacy durable Host dir under HomeToken.
 const HostAuthDirName = "host-auth"
 

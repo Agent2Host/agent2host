@@ -44,10 +44,22 @@ func TestRenderRunOutcomeDefault(t *testing.T) {
 			wantStderr: "Not started. A required credential is missing: MUST_HAVE.\n",
 		},
 		{
+			name:       "interrupted before launch",
+			out:        runtime.Outcome{Class: runtime.ClassPreLaunch, Stage: "interrupted"},
+			err:        errors.New("interrupted before the Host started"),
+			wantStderr: "Not started. The start was interrupted.\n",
+		},
+		{
 			name:       "cleanup failure after host exit",
 			out:        runtime.Outcome{Class: runtime.ClassInfra, Stage: "wipe_secrets"},
 			err:        errors.New("wipe failed"),
-			wantStderr: "Session ended, but Agent2Host could not clean up all temporary run files.\n",
+			wantStderr: "Agent2Host could not clean up all temporary run files. Files that were set aside can be deleted with a2h clean --quarantine.\n",
+		},
+		{
+			name:       "cleanup failure keeps the exit code",
+			out:        runtime.Outcome{Class: runtime.ClassInfra, Stage: "cleanup", ExitCode: 7},
+			err:        errors.New("delete failed"),
+			wantStderr: "Agent2Host could not clean up all temporary run files. Files that were set aside can be deleted with a2h clean --quarantine.\nThe session itself ended with exit code 7.\n",
 		},
 		{
 			name: "host-state save failed after clean exit",
@@ -111,6 +123,12 @@ func TestRenderRunAuthorizationFailure(t *testing.T) {
 	}
 }
 
+func TestHostDisplayNameAntigravityCLI(t *testing.T) {
+	if got := hostDisplayName(adapter.HostAntigravityCLI); got != "Antigravity CLI" {
+		t.Fatalf("display name %q", got)
+	}
+}
+
 func TestPrintRunReadNotice(t *testing.T) {
 	var ordinary bytes.Buffer
 	printRunReadNotice(&ordinary, false, adapter.HostClaudeCode, compatibility.Report{Decision: "allowed"}, adapter.ProjectionContext{})
@@ -150,5 +168,21 @@ func TestRunJSONAddsInterruptedOnlyWhenObserved(t *testing.T) {
 				t.Fatalf("interrupted field present=%t, want %t: %s", gotField, tt.wantField, out.String())
 			}
 		})
+	}
+}
+
+func TestSharedCredentialNotice(t *testing.T) {
+	var w bytes.Buffer
+	report := compatibility.Report{Host: compatibility.HostRef{ID: adapter.HostCodex}}
+	report.Security.SecretIsolation.Items = []compatibility.SecretIsolationItem{{Consumer: "/mcp_servers/example", Target: "PRIVATE_NAME", Scope: "agent", Enforcement: "unknown"}}
+	printSharedCredentialNotice(&w, report)
+	if strings.Contains(w.String(), "PRIVATE_NAME") || !strings.Contains(w.String(), "shared with the host process") {
+		t.Fatal(w.String())
+	}
+	w.Reset()
+	report.Capabilities.MCP.Items = []compatibility.MCPItem{{ServerID: "example", Disposition: "omit"}}
+	printSharedCredentialNotice(&w, report)
+	if w.Len() != 0 {
+		t.Fatal(w.String())
 	}
 }

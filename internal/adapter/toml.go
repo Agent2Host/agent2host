@@ -35,6 +35,17 @@ func QuoteTOMLString(s string) string {
 	return b.String()
 }
 
+// TOMLStringInterior returns the escaped contents of a TOML basic string
+// without the surrounding quotes. Runtime uses this when expanding path
+// tokens that already sit inside quoted TOML.
+func TOMLStringInterior(s string) string {
+	quoted := QuoteTOMLString(s)
+	if len(quoted) < 2 {
+		return s
+	}
+	return quoted[1 : len(quoted)-1]
+}
+
 func ParseTOMLMap(raw []byte) (map[string]any, error) {
 	var doc map[string]any
 	if err := toml.Unmarshal(raw, &doc); err != nil {

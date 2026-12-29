@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/agent2host/agent2host/internal/adapter"
+	"github.com/agent2host/agent2host/internal/adapter/antigravity"
 	"github.com/agent2host/agent2host/internal/adapter/claude"
 	"github.com/agent2host/agent2host/internal/adapter/codex"
 	"github.com/agent2host/agent2host/internal/adapter/committed"
@@ -38,6 +39,11 @@ func withNetworkAllow(run *space.ResolvedAgentRun) *space.ResolvedAgentRun {
 	}
 	run.Permissions.Network = &decode.NetworkPermissions{Default: &allow}
 	return run
+}
+
+func isolationNone() *string {
+	v := "none"
+	return &v
 }
 
 func sampleRun(sandboxRequired bool, extraSkill bool) *space.ResolvedAgentRun {
@@ -76,7 +82,7 @@ func TestSelectUnknownHost(t *testing.T) {
 
 func TestDefaultRegistryIDs(t *testing.T) {
 	got := committed.Default().HostIDs()
-	want := []string{adapter.HostClaudeCode, adapter.HostCodex, adapter.HostKiro}
+	want := []string{adapter.HostAntigravityCLI, adapter.HostClaudeCode, adapter.HostCodex, adapter.HostKiro}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("got %v want %v", got, want)
 	}
@@ -177,6 +183,514 @@ func TestClaudeCodeAllowedProjects(t *testing.T) {
 	}
 	assertCard(t, out.Plans.Projection.Files, agentCardRel, "example-agent", run.Description)
 	assertSkillFrontmatter(t, out.Plans.Projection.Files, claude.SkillsDirRel+"/search-policy/SKILL.md", "search-policy", "d")
+}
+
+func TestAntigravityAllowsSameNamedContextAndMCPFiles(t *testing.T) {
+	reg := committed.New(foundLook(), stubVersion)
+	run := withNetworkAllow(sampleRun(false, false))
+	run.Contexts = []space.ResolvedContext{
+		{Path: "contexts/agent.md", Isolation: isolationNone()},
+		{Path: "contexts/settings.json", Isolation: isolationNone()},
+	}
+	run.Content["contexts/agent.md"] = []byte("# handbook notes\n")
+	run.Content["contexts/settings.json"] = []byte("{\"note\":true}\n")
+	run.MCPServers = map[string]space.ResolvedMCP{
+		"example-mcp": {
+			Command: "python3",
+			Args:    []string{"mcp/agent.md"},
+			Files:   []string{"mcp/agent.md", "mcp/settings.json"},
+			Tools:   []space.ResolvedTool{{Name: "search_policy"}},
+		},
+	}
+	run.Content["mcp/agent.md"] = []byte("# mcp notes\n")
+	run.Content["mcp/settings.json"] = []byte("{}\n")
+	out, err := adapter.RunPipeline(reg, adapter.HostAntigravityCLI, run, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Decision == "refused" {
+		t.Fatalf("Antigravity loads only the role card's servers, so this must start: %+v", out.Report.Security.MCPToolIsolation)
+	}
+	plans := projectAllowed(t, adapter.HostAntigravityCLI, run)
+	rels := map[string]bool{}
+	for _, f := range plans.Projection.Files {
+		rels[f.RelPath] = true
+	}
+	for _, want := range []string{"contexts/agent.md", "contexts/settings.json", "mcp/agent.md", "mcp/settings.json", antigravity.SettingsRel, antigravity.AgentCardRel("example-agent")} {
+		if !rels[want] {
+			t.Fatalf("missing %s in %v", want, rels)
+		}
+	}
+}
+
+func TestAntigravityCLIAllowedProjects(t *testing.T) {
+	reg := committed.New(foundLook(), stubVersion)
+	run := withNetworkAllow(sampleRun(false, false))
+	out, err := adapter.RunPipeline(reg, adapter.HostAntigravityCLI, run, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Decision == "refused" {
+		t.Fatalf("antigravity-cli refused: %+v", out.Report.Activation)
+	}
+	if out.Plans == nil {
+		t.Fatal("expected plans")
+	}
+	if out.Plans.Launch.Executable != "/opt/agy" {
+		t.Fatalf("exe %s", out.Plans.Launch.Executable)
+	}
+	rels := map[string]bool{}
+	for _, f := range out.Plans.Projection.Files {
+		rels[f.RelPath] = true
+		switch {
+		case strings.HasPrefix(f.RelPath, antigravity.HomeDirRel+"/"):
+			if f.Class != adapter.DestHostPrivate {
+				t.Fatalf("%s class %s want host_private", f.RelPath, f.Class)
+			}
+		default:
+			if f.Class != adapter.DestProjection {
+				t.Fatalf("class %s %s", f.RelPath, f.Class)
+			}
+		}
+	}
+	agentCardRel := antigravity.AgentCardRel("example-agent")
+	if !rels[antigravity.SOPRel] || !rels[antigravity.SkillsDirRel+"/search-policy/SKILL.md"] || !rels[agentCardRel] {
+		t.Fatalf("files %v", rels)
+	}
+	args := strings.Join(out.Plans.Launch.Args, " ")
+	overlay := adapter.PrivateToken + "/" + antigravity.SettingsRel
+	if !strings.Contains(args, "--agent example-agent") ||
+		!strings.Contains(args, "--settings "+overlay) ||
+		!strings.Contains(args, "--add-dir "+adapter.WorkspaceToken) ||
+		!strings.Contains(args, "--sandbox") ||
+		!strings.Contains(args, "--mode accept-edits") ||
+		!strings.Contains(args, "--no-server") {
+		t.Fatalf("launch args %v", out.Plans.Launch.Args)
+	}
+	body := fileBody(out.Plans.Projection.Files, antigravity.SettingsRel)
+	if !strings.Contains(body, `"enableTerminalSandbox": true`) || !strings.Contains(body, `"toolPermission": "request-review"`) {
+		t.Fatalf("settings:\n%s", body)
+	}
+	if !strings.Contains(body, `"allowNonWorkspaceAccess": false`) || !strings.Contains(body, `"agentMode": "accept-edits"`) {
+		t.Fatalf("settings must keep workspace isolation and agentMode:\n%s", body)
+	}
+	if !strings.Contains(body, `"command(*)"`) {
+		t.Fatalf("shell ask floor missing:\n%s", body)
+	}
+	if out.Report.Security.Sandbox.Enforcement != "unknown" {
+		t.Fatalf("antigravity sandbox must stay unverified: %+v", out.Report.Security.Sandbox)
+	}
+	if out.Report.Security.Permissions.Enforcement != "host_enforced" {
+		t.Fatalf("permissions %+v", out.Report.Security.Permissions)
+	}
+	assertCard(t, out.Plans.Projection.Files, agentCardRel, "example-agent", run.Description)
+	assertAntigravityAgentTools(t, fileBody(out.Plans.Projection.Files, agentCardRel))
+	assertSkillFrontmatter(t, out.Plans.Projection.Files, antigravity.SkillsDirRel+"/search-policy/SKILL.md", "search-policy", "d")
+}
+
+func TestAntigravityAgentCardToolsAndPermissionsStayScoped(t *testing.T) {
+	reg := committed.New(foundLook(), stubVersion)
+
+	denyWrite := sampleRun(false, false)
+	read := []string{"working_directory"}
+	write := []string{}
+	denyWrite.Permissions = &decode.Permissions{
+		Filesystem: &decode.FilesystemPermissions{Read: &read, Write: &write},
+	}
+	out, err := adapter.RunPipeline(reg, adapter.HostAntigravityCLI, denyWrite, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Decision == "refused" || out.Plans == nil {
+		t.Fatalf("read-only antigravity run refused: %s", out.Report.Decision)
+	}
+	card := fileBody(out.Plans.Projection.Files, antigravity.AgentCardRel("example-agent"))
+	assertAntigravityAgentTools(t, card)
+	if !strings.Contains(card, "# sop") && !strings.Contains(card, "Example Agent") {
+		t.Fatalf("SOP/body missing from agent card:\n%s", card)
+	}
+	settings := fileBody(out.Plans.Projection.Files, antigravity.SettingsRel)
+	if !strings.Contains(settings, `"write_file(*)"`) {
+		t.Fatalf("write deny must stay in settings, tools list is not extra write grant:\n%s", settings)
+	}
+	if !strings.Contains(settings, `"read_url(*)"`) || !strings.Contains(settings, `"command(*)"`) {
+		t.Fatalf("default network deny and shell ask must stay in settings:\n%s", settings)
+	}
+	var set struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+			Ask   []string `json:"ask"`
+			Deny  []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(settings), &set); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range set.Permissions.Allow {
+		if rule == "command(*)" || strings.HasPrefix(rule, "write_file(") {
+			t.Fatalf("permissions loosened: allow=%v", set.Permissions.Allow)
+		}
+	}
+	if !adapter.StringSetContains(set.Permissions.Ask, "command(*)") || !adapter.StringSetContains(set.Permissions.Deny, "write_file(*)") {
+		t.Fatalf("ask/deny %+v", set.Permissions)
+	}
+
+	allow := withNetworkAllow(sampleRun(false, false))
+	allow.MCPServers = map[string]space.ResolvedMCP{
+		"example-mcp": {
+			Command: "python3",
+			Args:    []string{"mcp/example-mcp.py"},
+			Files:   []string{"mcp/example-mcp.py"},
+			Tools:   []space.ResolvedTool{{Name: "search_policy"}},
+		},
+	}
+	allow.Hooks = &decode.Hooks{BeforeToolCall: &[]decode.HookEntry{{Command: "true"}}}
+	allow.Content["mcp/example-mcp.py"] = []byte("#!/usr/bin/env python3\n")
+	out, err = adapter.RunPipeline(reg, adapter.HostAntigravityCLI, allow, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Decision == "refused" {
+		t.Fatalf("Antigravity loads only the role card's servers, so this must start: %+v", out.Report.Security.MCPToolIsolation)
+	}
+	plans := projectAllowed(t, adapter.HostAntigravityCLI, allow)
+	assertAntigravityAgentTools(t, fileBody(plans.Projection.Files, antigravity.AgentCardRel("example-agent")))
+	if _, ok := antigravityCardServers(t, plans.Projection.Files)["example-mcp"]; !ok || fileBody(plans.Projection.Files, antigravity.HooksRel) == "" {
+		t.Fatal("MCP and hook projection must stay present")
+	}
+	if fileBody(plans.Projection.Files, antigravity.SOPRel) == "" {
+		t.Fatal("SOP projection must stay present")
+	}
+	mcpSettings := fileBody(plans.Projection.Files, antigravity.SettingsRel)
+	if !strings.Contains(mcpSettings, `"mcp(example-mcp/search_policy)"`) {
+		t.Fatalf("declared MCP allow missing:\n%s", mcpSettings)
+	}
+	if strings.Contains(mcpSettings, `"mcp(*)"`) || strings.Contains(mcpSettings, `"mcp(example-mcp/*)"`) {
+		t.Fatalf("MCP allow must not widen to wildcards:\n%s", mcpSettings)
+	}
+}
+
+type antigravityCardServer struct {
+	Name         string   `json:"name"`
+	Command      string   `json:"command"`
+	Args         []string `json:"args"`
+	EnabledTools []string `json:"enabledTools"`
+	Env          any      `json:"env"`
+}
+
+// antigravityCardServers reads the tool servers the role card gives the session.
+func antigravityCardServers(t *testing.T, files []adapter.ProjectionFile) map[string]antigravityCardServer {
+	t.Helper()
+	var list []antigravityCardServer
+	if raw := antigravityCardLine(t, files, "mcpServers: "); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &list); err != nil {
+			t.Fatalf("mcpServers is not one line of JSON: %v\n%s", err, raw)
+		}
+	}
+	out := map[string]antigravityCardServer{}
+	for _, srv := range list {
+		out[srv.Name] = srv
+	}
+	return out
+}
+
+// antigravityCardLine returns the value of one line in the card's front matter.
+func antigravityCardLine(t *testing.T, files []adapter.ProjectionFile, key string) string {
+	t.Helper()
+	card := fileBody(files, antigravity.AgentCardRel("example-agent"))
+	front, _, ok := strings.Cut(strings.TrimPrefix(card, "---\n"), "\n---\n")
+	if !ok || !strings.HasPrefix(card, "---\n") {
+		t.Fatalf("agent card missing frontmatter:\n%s", card)
+	}
+	value := ""
+	for _, line := range strings.Split(front, "\n") {
+		if rest, ok := strings.CutPrefix(line, key); ok {
+			if value != "" {
+				t.Fatalf("%s appears twice:\n%s", key, card)
+			}
+			value = rest
+		}
+	}
+	return value
+}
+
+// Projects can register roles, Skills and tool servers in many places. The card
+// has to name the session's own, so that none of them can take their place.
+func TestAntigravityCardNamesEverythingTheSessionUses(t *testing.T) {
+	bare := withNetworkAllow(sampleRun(false, false))
+	bare.Description = "Reads files.\ninheritMcp: true\nname: other"
+	files := mustPlans(t, adapter.HostAntigravityCLI, bare).Plans.Projection.Files
+	if got := antigravityCardLine(t, files, "name: "); got != "example-agent-"+adapter.RunIDToken {
+		t.Errorf("role name %q can clash with a role in the project", got)
+	}
+	if got := antigravityCardLine(t, files, "inheritMcp: "); got != "false" {
+		t.Errorf("an Agent without tool servers must not inherit any, got %q", got)
+	}
+	if got := antigravityCardLine(t, files, "mcpServers: "); got != "" {
+		t.Errorf("unexpected tool servers: %s", got)
+	}
+	var skills []string
+	if err := json.Unmarshal([]byte(antigravityCardLine(t, files, "skills: ")), &skills); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, sk := range bare.Skills {
+		dir := antigravity.SkillsDirRel + "/" + sk.ID
+		if fileBody(files, dir+"/SKILL.md") == "" {
+			t.Errorf("%s is named in the card but not delivered", dir)
+		}
+		want = append(want, adapter.WorkspaceToken+"/"+dir)
+		// The Host can leave its own list out, so the text names them as well.
+		card := fileBody(files, antigravity.AgentCardRel("example-agent"))
+		if line := "- " + sk.ID + ": " + sk.Description + " File: " + adapter.WorkspaceToken + "/" + dir + "/SKILL.md\n"; !strings.Contains(card, line) {
+			t.Errorf("the card does not tell the model about %s:\n%s", dir, card)
+		}
+	}
+	if len(want) == 0 || !adapter.StringSetEqual(skills, want) {
+		t.Errorf("skills %v, want %v", skills, want)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f.RelPath, "mcp_config.json") || strings.HasSuffix(f.RelPath, "mcp.json") {
+			t.Errorf("%s would be shared with every role; the card carries the tool servers", f.RelPath)
+		}
+	}
+}
+
+func assertAntigravityAgentTools(t *testing.T, card string) {
+	t.Helper()
+	if !strings.HasPrefix(card, "---\n") {
+		t.Fatalf("agent card missing frontmatter:\n%s", card)
+	}
+	end := strings.Index(card[4:], "\n---\n")
+	if end < 0 {
+		t.Fatalf("agent card missing frontmatter end:\n%s", card)
+	}
+	front := card[4 : 4+end]
+	if !strings.Contains(front, "tools:\n") {
+		t.Fatalf("agent card missing tools:\n%s", card)
+	}
+	var got []string
+	inTools := false
+	for _, line := range strings.Split(front, "\n") {
+		if line == "tools:" {
+			inTools = true
+			continue
+		}
+		if inTools {
+			if strings.HasPrefix(line, "  - ") {
+				got = append(got, strings.TrimPrefix(line, "  - "))
+				continue
+			}
+			break
+		}
+	}
+	want := antigravity.NativeTools()
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("agent tools %v want %v\n%s", got, want, card)
+	}
+	for _, tool := range got {
+		if tool == "" || strings.ContainsAny(tool, "*?[") {
+			t.Fatalf("wildcard or empty tool %q in %v", tool, got)
+		}
+	}
+	have := map[string]bool{}
+	for _, tool := range got {
+		have[tool] = true
+	}
+	for _, tool := range []string{"read_file", "write_file", "edit_file", "run_command", "ask_question", "search_web"} {
+		if !have[tool] {
+			t.Fatalf("missing core tool %q in %v", tool, got)
+		}
+	}
+	for _, tool := range []string{"grep_search", "find_by_name", "list_dir"} {
+		if !have[tool] {
+			t.Fatalf("missing local search tool %q in %v", tool, got)
+		}
+	}
+	for _, tool := range []string{"call_mcp_tool", "list_resources", "read_resource"} {
+		if have[tool] {
+			t.Fatalf("MCP tool %q must not be listed on the agent card: %v", tool, got)
+		}
+	}
+	for _, banned := range []string{"*", "view_file", "write_to_file", "replace_file_content", "list_directory"} {
+		if have[banned] {
+			t.Fatalf("retired or wildcard tool %q must not be listed: %v", banned, got)
+		}
+	}
+}
+
+func TestAntigravityRequiredSandboxRefuses(t *testing.T) {
+	reg := committed.New(foundLook(), stubVersion)
+	for _, mode := range []string{"read_only", "workspace_write"} {
+		run := withNetworkAllow(sampleRun(true, false))
+		m := mode
+		run.Sandbox.Mode = &m
+		out, err := adapter.RunPipeline(reg, adapter.HostAntigravityCLI, run, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Report.Decision != "refused" {
+			t.Fatalf("%s required sandbox must refuse, got %s sbx=%+v", mode, out.Report.Decision, out.Report.Security.Sandbox)
+		}
+		if out.Report.Security.Sandbox.RequirementResult != "unknown" ||
+			out.Report.Security.Sandbox.ReasonCode != "insufficient_evidence" {
+			t.Fatalf("%s sandbox %+v", mode, out.Report.Security.Sandbox)
+		}
+		if out.Plans != nil {
+			t.Fatal("refused must not Project")
+		}
+	}
+}
+
+func TestAntigravityHooksJSONShape(t *testing.T) {
+	reg := committed.New(foundLook(), stubVersion)
+	run := withNetworkAllow(sampleRun(false, false))
+	run.Hooks = &decode.Hooks{
+		SessionStart:   &[]decode.HookEntry{{Command: "true"}},
+		BeforeToolCall: &[]decode.HookEntry{{Command: "true"}},
+		AfterToolCall:  &[]decode.HookEntry{{Command: "true"}},
+		AgentStop:      &[]decode.HookEntry{{Command: "true"}},
+	}
+	out, err := adapter.RunPipeline(reg, adapter.HostAntigravityCLI, run, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Decision == "refused" || out.Plans == nil {
+		t.Fatalf("hooks must project, decision=%s", out.Report.Decision)
+	}
+	raw := fileBody(out.Plans.Projection.Files, antigravity.HooksRel)
+	var doc map[string]map[string][]map[string]any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("hooks.json: %v\n%s", err, raw)
+	}
+
+	assertDirect := func(group, event string) {
+		t.Helper()
+		handlers, ok := doc[group][event]
+		if !ok || len(handlers) != 1 {
+			t.Fatalf("%s %s handlers: %s", group, event, raw)
+		}
+		if _, hasMatcher := handlers[0]["matcher"]; hasMatcher {
+			t.Fatalf("%s must be a direct handler array, got matcher group:\n%s", event, raw)
+		}
+		if _, hasHooks := handlers[0]["hooks"]; hasHooks {
+			t.Fatalf("%s must not wrap handlers in hooks:\n%s", event, raw)
+		}
+		if handlers[0]["type"] != "command" || handlers[0]["command"] != "'true'" {
+			t.Fatalf("%s handler %+v", event, handlers[0])
+		}
+	}
+	assertMatcher := func(group, event, command string) {
+		t.Helper()
+		groups, ok := doc[group][event]
+		if !ok || len(groups) != 1 {
+			t.Fatalf("%s %s groups: %s", group, event, raw)
+		}
+		if groups[0]["matcher"] != "*" {
+			t.Fatalf("%s matcher %+v", event, groups[0])
+		}
+		inner, ok := groups[0]["hooks"].([]any)
+		if !ok || len(inner) != 1 {
+			t.Fatalf("%s hooks %+v", event, groups[0]["hooks"])
+		}
+		handler, ok := inner[0].(map[string]any)
+		if !ok || handler["type"] != "command" || handler["command"] != command {
+			t.Fatalf("%s handler %+v", event, inner[0])
+		}
+	}
+	assertDirect("a2h-session-start", "SessionStart")
+	before := adapter.IncludedHookBindings(adapter.HostAntigravityCLI, run, out.Report)[1]
+	if !strings.HasSuffix(before.Command, " 'true'") {
+		t.Fatalf("PreToolUse must run the declared command: %s", before.Command)
+	}
+	assertMatcher("a2h-before-tool", "PreToolUse", before.Command)
+	assertMatcher("a2h-after-tool", "PostToolUse", "'true'")
+	assertDirect("a2h-agent-stop", "Stop")
+}
+
+func TestAntigravityMCPEnabledToolsAndSecrets(t *testing.T) {
+	req := true
+	run := withNetworkAllow(sampleRun(false, false))
+	run.MCPServers = map[string]space.ResolvedMCP{
+		"example-mcp": {
+			Command: "python3",
+			Args:    []string{"mcp/example-mcp.py"},
+			Files:   []string{"mcp/example-mcp.py"},
+			Tools: []space.ResolvedTool{{
+				Name: "search_policy", Required: &req,
+			}},
+			Environment: []decode.EnvironmentBinding{{
+				Required:  &req,
+				ValueFrom: decode.ValueFrom{Environment: "A2H_TEST_TOKEN"},
+			}},
+		},
+	}
+	run.Hooks = &decode.Hooks{
+		BeforeToolCall: &[]decode.HookEntry{{
+			Command: "true",
+			Environment: &[]decode.EnvironmentBinding{{
+				Required:  &req,
+				ValueFrom: decode.ValueFrom{Environment: "A2H_TEST_HOOK_TOKEN"},
+			}},
+		}},
+	}
+	run.Content["mcp/example-mcp.py"] = []byte("#!/usr/bin/env python3\n")
+	reg := committed.New(foundLook(), stubVersion)
+	out, err := adapter.RunPipeline(reg, adapter.HostAntigravityCLI, run, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Decision == "refused" {
+		t.Fatalf("Antigravity loads only the role card's servers, so this must start: %+v", out.Report.Security.MCPToolIsolation)
+	}
+	plans := projectAllowed(t, adapter.HostAntigravityCLI, run)
+	raw := fileBody(plans.Projection.Files, antigravity.AgentCardRel("example-agent"))
+	srv, ok := antigravityCardServers(t, plans.Projection.Files)["example-mcp"]
+	if !ok {
+		t.Fatalf("missing example-mcp:\n%s", raw)
+	}
+	if len(srv.EnabledTools) != 1 || srv.EnabledTools[0] != "search_policy" {
+		t.Fatalf("enabledTools %+v\n%s", srv.EnabledTools, raw)
+	}
+	if srv.Env != nil {
+		t.Fatalf("MCP secrets must stay on the host environment, not in the role card: %s", raw)
+	}
+	if strings.Contains(raw, "token-value") || strings.Contains(raw, adapter.SecretPlaceholder("A2H_TEST_TOKEN")) {
+		t.Fatalf("secret material leaked into the role card:\n%s", raw)
+	}
+	hooks := fileBody(plans.Projection.Files, antigravity.HooksRel)
+	if strings.Contains(hooks, adapter.SecretPlaceholder("A2H_TEST_HOOK_TOKEN")) {
+		t.Fatalf("hook secret placeholder leaked into hooks.json:\n%s", hooks)
+	}
+	gotMCP, gotHook := false, false
+	for _, s := range plans.Launch.Secrets {
+		if s.Name == "A2H_TEST_TOKEN" && s.DeliverProcessEnv {
+			gotMCP = true
+		}
+		if s.Name == "A2H_TEST_HOOK_TOKEN" && s.DeliverProcessEnv {
+			gotHook = true
+		}
+	}
+	if !gotMCP || !gotHook {
+		t.Fatalf("MCP and hook secrets must share the host process environment: %+v", plans.Launch.Secrets)
+	}
+	gotMCPRow, gotHookRow := false, false
+	for _, s := range out.Report.Security.SecretIsolation.Items {
+		if (s.Consumer == "/mcp_servers/example-mcp" && s.Target == "A2H_TEST_TOKEN") ||
+			(s.Consumer == "/hooks/before_tool_call/0" && s.Target == "A2H_TEST_HOOK_TOKEN") {
+			if s.Scope != "agent" || s.Enforcement != "unknown" || s.RequirementResult != "satisfied" {
+				t.Fatalf("process-env secret must stay agent-scoped and unverified: %+v", s)
+			}
+			if s.Target == "A2H_TEST_TOKEN" {
+				gotMCPRow = true
+			} else {
+				gotHookRow = true
+			}
+		}
+	}
+	if !gotMCPRow || !gotHookRow {
+		t.Fatalf("missing Antigravity MCP/hook secret rows: %+v", out.Report.Security.SecretIsolation)
+	}
 }
 
 func TestClaudeNetworkDenyClosesSandboxAllowlist(t *testing.T) {
@@ -350,6 +864,29 @@ func TestKiroSandboxRequiredRefuses(t *testing.T) {
 	}
 }
 
+func TestKiroDefaultNetworkDenyProjectsFullStringCommands(t *testing.T) {
+	reg := committed.New(foundLook(), stubVersion)
+	out, err := adapter.RunPipeline(reg, adapter.HostKiro, sampleRun(false, false), adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Plans == nil {
+		t.Fatal("expected plans")
+	}
+	body := fileBody(out.Plans.Projection.Files, kiro.AgentsDirRel+"/example-agent.json")
+	if strings.Contains(body, `^curl\b`) || strings.Contains(body, `^wget\b`) {
+		t.Fatalf("legacy prefix patterns must not be projected:\n%s", body)
+	}
+	for _, want := range []string{`\\s*curl(\\s+.*)?\\s*`, `/usr/bin/curl`, `/usr/bin/wget`, `/usr/bin/nc`, `/usr/bin/ncat`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("deniedCommands missing %q:\n%s", want, body)
+		}
+	}
+	if !strings.Contains(body, `"denyByDefault": false`) {
+		t.Fatalf("shell ask floor must stay when network is denied:\n%s", body)
+	}
+}
+
 func TestKiroDefaultNetworkDenyUnverified(t *testing.T) {
 	reg := committed.New(foundLook(), stubVersion)
 	out, err := adapter.RunPipeline(reg, adapter.HostKiro, sampleRun(false, false), adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
@@ -429,18 +966,18 @@ func TestKiroProjectionDictionary(t *testing.T) {
 		t.Fatalf("files %v", rels)
 	}
 	if rels[".kiro/agents/example-agent.json"] {
-		t.Fatal("must not emit project .kiro/agents; card lives in the user's Kiro home")
+		t.Fatal("must not emit project .kiro/agents; card lives in the per-run Kiro session home")
 	}
 	args := strings.Join(lp.Args, " ")
 	if strings.Contains(args, "--v3") || !strings.Contains(args, "--agent example-agent") {
 		t.Fatalf("launch args want V2 --agent only, got %v", lp.Args)
 	}
-	if _, ok := lp.Env[kiro.EnvHome]; ok {
-		t.Fatalf("must not redirect KIRO_HOME, got %v", lp.Env)
+	if lp.Env[kiro.EnvHome] != kiro.SessionHomeToken() {
+		t.Fatalf("KIRO_HOME must be the per-run session home, got %v", lp.Env)
 	}
 	body := fileBody(np.Files, agentRel)
-	if !strings.Contains(body, `"includeMcpJson": true`) {
-		t.Fatalf("agent must keep the user's Kiro MCP config available:\n%s", body)
+	if !strings.Contains(body, `"includeMcpJson": false`) {
+		t.Fatalf("agent must not load the user's global Kiro MCP config:\n%s", body)
 	}
 	if strings.Contains(body, `"includePowers"`) || strings.Contains(body, `"permissions"`) {
 		t.Fatalf("agent must omit includePowers/permissions (2.20.1 drops agent):\n%s", body)
@@ -456,7 +993,7 @@ func TestKiroProjectionDictionary(t *testing.T) {
 		t.Fatalf("agent prompt must be file:// SOP:\n%s", body)
 	}
 	sopBody := fileBody(np.Files, kiro.SOPRel)
-	if !strings.Contains(sopBody, `Named Agent "example-agent"`) {
+	if !strings.Contains(sopBody, `as the "example-agent" agent`) {
 		t.Fatalf("sop identity banner missing:\n%s", sopBody)
 	}
 }
@@ -503,7 +1040,7 @@ func TestNetworkAllowIsNotRefused(t *testing.T) {
 		Network: &decode.NetworkPermissions{Default: &allow},
 	}
 	reg := committed.New(foundLook(), stubVersion)
-	for _, host := range []string{adapter.HostClaudeCode, adapter.HostCodex, adapter.HostKiro} {
+	for _, host := range []string{adapter.HostAntigravityCLI, adapter.HostClaudeCode, adapter.HostCodex, adapter.HostKiro} {
 		out, err := adapter.RunPipeline(reg, host, run, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
 		if err != nil {
 			t.Fatalf("%s: %v", host, err)
@@ -540,7 +1077,7 @@ func TestCodexAllowedBaseline(t *testing.T) {
 	}
 }
 
-func TestCodexAlwaysApprovalDoesNotRefuse(t *testing.T) {
+func TestCodexRefusesAlwaysApproval(t *testing.T) {
 	reg := committed.New(foundLook(), stubVersion)
 	run := sampleRun(false, false)
 	always := "always"
@@ -549,12 +1086,11 @@ func TestCodexAlwaysApprovalDoesNotRefuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Report.Decision == "refused" {
-		t.Fatalf("authorized shell must stay usable on Codex, got %s appr=%+v",
-			out.Report.Decision, out.Report.Security.Approvals)
+	if out.Report.Decision != "refused" || out.Report.Security.Approvals.ReasonCode != "approval_weaker" {
+		t.Fatalf("Codex cannot ask before every command, got %s %+v", out.Report.Decision, out.Report.Security.Approvals)
 	}
-	if out.Report.Security.Approvals.ReasonCode == "approval_weaker" {
-		t.Fatalf("approvals %+v", out.Report.Security.Approvals)
+	if out.Plans != nil {
+		t.Fatal("a refused run must not have plans")
 	}
 }
 
@@ -609,41 +1145,71 @@ func TestCodexProjectionDictionary(t *testing.T) {
 	if !rels["AGENTS.md"] || !rels[codex.ConfigRel] || !rels[codex.AgentsRel] || !rels[skillRel] {
 		t.Fatalf("files %v", rels)
 	}
+	if !rels[codex.SkillsDirRel+"/search-policy/SKILL.md"] {
+		t.Fatal("session skills must live in the per-run Codex HOME .agents/skills")
+	}
 	if rels[".agents/skills/search-policy/SKILL.md"] {
-		t.Fatal("skills must not be projected to the workspace-only .agents/skills path")
+		t.Fatal("session skills must not be written into the approved project")
 	}
 	for _, f := range np.Files {
-		if f.RelPath == skillRel && f.Class != adapter.DestNativeHome {
-			t.Fatalf("%s class %s want native_home", f.RelPath, f.Class)
+		if f.RelPath == skillRel && f.Class != adapter.DestHostPrivate {
+			t.Fatalf("%s class %s want host_private", f.RelPath, f.Class)
 		}
 		if (f.RelPath == codex.ConfigRel || f.RelPath == codex.AgentsRel) && f.Class != adapter.DestHostPrivate {
 			t.Fatalf("%s class %s want host_private", f.RelPath, f.Class)
 		}
 	}
 	args := strings.Join(lp.Args, " ")
-	if !strings.Contains(args, "--add-dir "+adapter.WorkspaceToken) || strings.Contains(args, adapter.PrivateToken) {
+	if !strings.Contains(args, "--add-dir "+adapter.WorkingDirToken) || strings.Contains(args, adapter.PrivateToken) {
 		t.Fatalf("launch args %v", lp.Args)
+	}
+	if lp.WorkingDirClass != adapter.DestWorkingDir {
+		t.Fatalf("Codex cwd class %s want approved working directory", lp.WorkingDirClass)
 	}
 	if !strings.Contains(args, "-c ") {
 		t.Fatalf("Codex session rules must be overlaid with -c, got %v", lp.Args)
 	}
-	if _, ok := lp.Env[codex.EnvHome]; ok {
-		t.Fatalf("must not redirect CODEX_HOME, got %v", lp.Env)
+	if strings.Contains(args, `.filesystem."`) {
+		t.Fatalf("Codex filesystem -c keys must be an inline table, got %v", lp.Args)
+	}
+	if !strings.Contains(args, "permissions.a2h.filesystem={") || !strings.Contains(args, `":workspace_roots"="write"`) {
+		t.Fatalf("Codex launch must carry filesystem permissions in one -c table, got %v", lp.Args)
+	}
+	if lp.Env[codex.EnvUserHome] != codex.SessionUserHomeToken() {
+		t.Fatalf("HOME must be the per-run session home, got %v", lp.Env)
+	}
+	if lp.Env[codex.EnvHome] != codex.UserCodexHomeToken() {
+		t.Fatalf("CODEX_HOME must stay on the user's Codex home, got %v", lp.Env)
 	}
 }
 
-func TestCodexConfigUsesPermissionProfile(t *testing.T) {
+func TestCodexReadOnlyLaunchKeepsProjectCWD(t *testing.T) {
 	reg := committed.New(foundLook(), stubVersion)
-	run := registerOfficialRun(t, "dev-studio", "code-reviewer")
-	out, err := adapter.RunPipeline(reg, adapter.HostCodex, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
+	run := sampleRun(false, false)
+	read, write := []string{"working_directory"}, []string{}
+	run.Permissions = &decode.Permissions{
+		Filesystem: &decode.FilesystemPermissions{Read: &read, Write: &write},
+	}
+	out, err := adapter.RunPipeline(reg, adapter.HostCodex, run, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out.Plans == nil {
 		t.Fatal("expected plans")
 	}
+	if out.Plans.Launch.WorkingDirClass != adapter.DestWorkingDir {
+		t.Fatalf("read-only Codex cwd class %s", out.Plans.Launch.WorkingDirClass)
+	}
+	args := strings.Join(out.Plans.Launch.Args, " ")
+	if strings.Contains(args, "--add-dir") {
+		t.Fatalf("read-only Codex must omit --add-dir, got %v", out.Plans.Launch.Args)
+	}
+}
+
+func TestCodexConfigUsesPermissionProfile(t *testing.T) {
+	_, plans := projectOfficial(t, adapter.HostCodex, "dev-studio", "code-reviewer")
 	var cfg []byte
-	for _, f := range out.Plans.Projection.Files {
+	for _, f := range plans.Projection.Files {
 		if f.RelPath == codex.ConfigRel {
 			cfg = f.Content
 		}
@@ -670,24 +1236,22 @@ func TestCodexConfigUsesPermissionProfile(t *testing.T) {
 			t.Fatalf("config missing %q:\n%s", want, body)
 		}
 	}
-	args := strings.Join(out.Plans.Launch.Args, " ")
+	args := strings.Join(plans.Launch.Args, " ")
 	if strings.Contains(args, "--sandbox") {
-		t.Fatalf("--sandbox would force legacy model: %v", out.Plans.Launch.Args)
+		t.Fatalf("--sandbox would force legacy model: %v", plans.Launch.Args)
+	}
+	if strings.Contains(args, "--add-dir") {
+		t.Fatalf("read-only Codex must not pass --add-dir: %v", plans.Launch.Args)
+	}
+	if strings.Contains(body, `"$A2H_WORKSPACE" =`) {
+		t.Fatalf("read-only Codex must keep the original permission profile without a workspace grant:\n%s", body)
 	}
 }
 
 func TestCodexOfficialIdentityAndNativeApps(t *testing.T) {
-	reg := committed.New(foundLook(), stubVersion)
-	run := registerOfficialRun(t, "dev-studio", "code-reviewer")
-	out, err := adapter.RunPipeline(reg, adapter.HostCodex, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.Plans == nil {
-		t.Fatal("expected plans")
-	}
+	_, plans := projectOfficial(t, adapter.HostCodex, "dev-studio", "code-reviewer")
 	var cfg, agents []byte
-	for _, f := range out.Plans.Projection.Files {
+	for _, f := range plans.Projection.Files {
 		switch f.RelPath {
 		case codex.ConfigRel:
 			cfg = f.Content
@@ -702,7 +1266,7 @@ func TestCodexOfficialIdentityAndNativeApps(t *testing.T) {
 	for _, want := range []string{
 		"developer_instructions = ",
 		"code-reviewer",
-		"Do not identify as the default Host assistant",
+		"The user started this session as the",
 	} {
 		if !strings.Contains(body, want) && !strings.Contains(string(agents), want) {
 			t.Fatalf("missing %q in codex private config/agents:\nconfig=%s\nagents=%s", want, body, agents)
@@ -714,25 +1278,50 @@ func TestCodexOfficialIdentityAndNativeApps(t *testing.T) {
 }
 
 func TestKiroOfficialNamedAgentPrompt(t *testing.T) {
-	reg := committed.New(foundLook(), stubVersion)
-	run := registerOfficialRun(t, "research-lab", "web-researcher")
-	out, err := adapter.RunPipeline(reg, adapter.HostKiro, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.Plans == nil {
-		t.Fatal("expected plans")
-	}
-	body := fileBody(out.Plans.Projection.Files, kiro.SOPRel)
+	_, plans := projectOfficial(t, adapter.HostKiro, "research-lab", "web-researcher")
+	body := fileBody(plans.Projection.Files, kiro.SOPRel)
 	for _, want := range []string{
 		"web-researcher",
-		"Do not identify as the default Host assistant",
-		"Use them when the user asks for file or shell operations",
+		"The user started this session as the",
+		"Use the available file, shell, and MCP tools",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q in kiro SOP projection:\n%s", want, body)
 		}
 	}
+}
+
+func projectAllowed(t *testing.T, host string, run *space.ResolvedAgentRun) adapter.Plans {
+	t.Helper()
+	reg := committed.New(foundLook(), stubVersion)
+	ev, err := adapter.EvaluatePipeline(reg, host, run, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := ev.Report
+	report.Decision = "allowed"
+	np, lp, err := ev.Adapter.Project(run, ev.Probe, report, adapter.ProjectionContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return adapter.Plans{Projection: np, Launch: lp}
+}
+
+func projectOfficial(t *testing.T, host, system, agent string) (*space.ResolvedAgentRun, adapter.Plans) {
+	t.Helper()
+	reg := committed.New(foundLook(), stubVersion)
+	run := registerOfficialRun(t, system, agent)
+	ev, err := adapter.EvaluatePipeline(reg, host, run, adapter.ProjectionContext{}, "test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := ev.Report
+	report.Decision = "allowed"
+	np, lp, err := ev.Adapter.Project(run, ev.Probe, report, adapter.ProjectionContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run, adapter.Plans{Projection: np, Launch: lp}
 }
 
 func registerOfficialRun(t *testing.T, system, agent string) *space.ResolvedAgentRun {
@@ -953,7 +1542,7 @@ func TestClaudeCodeProjectsMCPAllowlistAndQuotedHooks(t *testing.T) {
 	if strings.Contains(card, "tools:") {
 		t.Fatalf("agent card must not restrict native Claude tools:\n%s", card)
 	}
-	if !strings.Contains(settings, adapter.WorkspaceToken+"/hooks/before-tool.py") || !strings.Contains(settings, `'arg with space'`) {
+	if !strings.Contains(settings, adapter.ShellQuote(adapter.WorkspaceToken+"/hooks/before-tool.py")) || !strings.Contains(settings, `'arg with space'`) {
 		t.Fatalf("hook argv not workspace-bound/quoted:\n%s", settings)
 	}
 	if len(out.Report.Security.MCPToolIsolation.Items) == 0 ||
@@ -992,8 +1581,18 @@ func TestHookSecretsAreConsumerScopedOnClaude(t *testing.T) {
 	if !found {
 		t.Fatalf("missing scoped hook secret row: %+v", out.Report.Security.SecretIsolation)
 	}
-	if out.Plans == nil || !strings.Contains(fileBody(out.Plans.Projection.Files, claude.SettingsRel), "A2H_TEST_HOOK_TOKEN") {
-		t.Fatal("settings must carry hook secret placeholder")
+	// Claude Code ignores an env field on command hooks. The value has to be on
+	// the Host process environment, and nothing should pretend otherwise.
+	if out.Plans == nil || strings.Contains(fileBody(out.Plans.Projection.Files, claude.SettingsRel), "A2H_TEST_HOOK_TOKEN") {
+		t.Fatal("settings must not carry an env field the Host ignores")
+	}
+	refs := out.Plans.Launch.Secrets
+	if len(refs) != 1 || refs[0].Name != "A2H_TEST_HOOK_TOKEN" || !refs[0].DeliverProcessEnv {
+		t.Fatalf("hook secret must reach the Host process: %+v", refs)
+	}
+	refs[0].DeliverProcessEnv = false
+	if err := adapter.CheckProjectedDelivery(run, out.Report, *out.Plans); err == nil {
+		t.Fatal("delivery check must notice a hook secret that never reaches the hook")
 	}
 }
 
@@ -1043,6 +1642,64 @@ func TestReconcileIntentMissingFile(t *testing.T) {
 	}, compatibility.Report{}, adapter.NativeProjectionPlan{}, adapter.LaunchPlan{})
 	if !errors.Is(err, adapter.ErrIntentMismatch) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCodexMCPSecretsUseEnvVars(t *testing.T) {
+	req := true
+	run := withNetworkAllow(sampleRun(false, false))
+	run.MCPServers = map[string]space.ResolvedMCP{
+		"example-mcp": {
+			Command: "python3",
+			Args:    []string{"mcp/example-mcp.py"},
+			Files:   []string{"mcp/example-mcp.py"},
+			Environment: []decode.EnvironmentBinding{{
+				Required:  &req,
+				ValueFrom: decode.ValueFrom{Environment: "A2H_TEST_TOKEN"},
+			}},
+		},
+	}
+	run.Content["mcp/example-mcp.py"] = []byte("print(1)\n")
+	reg := committed.New(foundLook(), stubVersion)
+	out, err := adapter.RunPipeline(reg, adapter.HostCodex, run, adapter.ProjectionContext{}, "0.0.0-test", adapter.RunPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Report.Decision == "refused" {
+		t.Fatalf("Codex turns off undeclared MCP, so this must start: %+v", out.Report.Security.MCPToolIsolation)
+	}
+	plans := projectAllowed(t, adapter.HostCodex, run)
+	body := fileBody(plans.Projection.Files, codex.ConfigRel)
+	if strings.Contains(body, adapter.SecretPlaceholder("A2H_TEST_TOKEN")) || strings.Contains(body, "[mcp_servers.example-mcp.env]") {
+		t.Fatalf("Codex config must not carry MCP secret values or placeholders:\n%s", body)
+	}
+	if !strings.Contains(body, "env_vars") || !strings.Contains(body, "A2H_TEST_TOKEN") {
+		t.Fatalf("Codex config must list MCP env var names:\n%s", body)
+	}
+	args := strings.Join(plans.Launch.Args, " ")
+	if strings.Contains(args, adapter.SecretPlaceholder("A2H_TEST_TOKEN")) {
+		t.Fatalf("Codex -c argv must not carry secret placeholders: %v", plans.Launch.Args)
+	}
+	found := false
+	for _, s := range plans.Launch.Secrets {
+		if s.Name == "A2H_TEST_TOKEN" && s.DeliverProcessEnv {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Codex must deliver MCP secrets via process env: %+v", plans.Launch.Secrets)
+	}
+	scoped := false
+	for _, s := range out.Report.Security.SecretIsolation.Items {
+		if s.Consumer == "/mcp_servers/example-mcp" && s.Target == "A2H_TEST_TOKEN" {
+			if s.Scope != "agent" || s.Enforcement != "unknown" || s.RequirementResult != "satisfied" {
+				t.Fatalf("Codex process-env secret must stay agent-scoped and unverified: %+v", s)
+			}
+			scoped = true
+		}
+	}
+	if !scoped {
+		t.Fatalf("missing Codex MCP secret row: %+v", out.Report.Security.SecretIsolation)
 	}
 }
 

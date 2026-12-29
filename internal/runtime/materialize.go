@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/agent2host/agent2host/internal/adapter"
+	"github.com/agent2host/agent2host/internal/adapter/kiro"
 )
 
 const (
@@ -25,15 +26,15 @@ func materialize(p Prepared, plan adapter.NativeProjectionPlan) error {
 		if err != nil {
 			return err
 		}
+		mode := os.FileMode(runtimeFileMode)
+		if f.Executable {
+			mode = runtimeExecMode
+		}
 		if err := mkdirAllNoFollow(root, filepath.Dir(dest)); err != nil {
 			return err
 		}
 		if err := rejectExistingSymlink(dest); err != nil {
 			return err
-		}
-		mode := os.FileMode(runtimeFileMode)
-		if f.Executable {
-			mode = runtimeExecMode
 		}
 		if err := os.WriteFile(dest, f.Content, mode); err != nil {
 			return err
@@ -65,10 +66,10 @@ func rootFor(p Prepared, class adapter.DestinationClass) (string, error) {
 		}
 		return p.AuthProfile, nil
 	case adapter.DestNativeHome:
-		if p.NativeHome == "" {
-			return "", fmt.Errorf("%w: native_home requires the user's Host home", ErrPathEscape)
+		if p.Private == "" {
+			return "", fmt.Errorf("%w: native_home requires a run-private directory", ErrPathEscape)
 		}
-		return p.NativeHome, nil
+		return filepath.Join(p.Private, kiro.SessionHomeRel), nil
 	case adapter.DestWorkingDir:
 		return "", fmt.Errorf("%w: refusing user working-directory destinations", ErrPathEscape)
 	default:

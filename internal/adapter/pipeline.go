@@ -12,8 +12,10 @@ var ErrNilRun = errors.New("adapter: nil ResolvedAgentRun")
 
 // Outcome is Select → Probe → Assess → Evaluate → (optional) Project.
 type Outcome struct {
-	Report compatibility.Report
-	Plans  *Plans
+	Report       compatibility.Report
+	Plans        *Plans
+	Probe        ProbeResult
+	RefuseReason string
 }
 
 // Evaluation is the pipeline stopped before Project. Execute-bound
@@ -23,6 +25,11 @@ type Evaluation struct {
 	Probe   ProbeResult
 	Report  compatibility.Report
 	Intent  ControlIntent
+	// RefuseReason explains a refusal that the Report has no field for.
+	RefuseReason string
+	// ForeignMCP are undeclared tool servers that this session has to turn off
+	// by name. Only Codex needs that.
+	ForeignMCP []string
 }
 
 // EvaluatePipeline runs Select → Probe → Assess → Evaluate. It does not Project.
@@ -64,12 +71,36 @@ func EvaluatePipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun,
 	}
 	report := compatibility.Evaluate(env, req, assess)
 	report = ApplyRunPolicy(report, probe, hostID, pctx, policy)
-	return Evaluation{
-		Adapter: a,
-		Probe:   probe,
-		Report:  report,
-		Intent:  intent,
-	}, nil
+	ev := Evaluation{Adapter: a, Probe: probe, Report: report, Intent: intent}
+	if probe.Problem != "" {
+		ev.RefuseReason = probe.Problem
+	}
+	if report.Decision == "refused" || pctx.SessionWorkRoot == "" || !probe.Found {
+		return ev, nil
+	}
+	ev.ForeignMCP, err = SessionPreflight(PreflightFor(run, report, probe, pctx))
+	if errors.Is(err, ErrSessionConflict) {
+		ev.Report.Decision = "refused"
+		ev.RefuseReason = SafeRefuseReason(err)
+		return ev, nil
+	}
+	return ev, err
+}
+
+// PreflightFor names what this run would load, from the same report that
+// decides which parts are included.
+func PreflightFor(run *space.ResolvedAgentRun, report compatibility.Report, probe ProbeResult, pctx ProjectionContext) PreflightInput {
+	in := PreflightInput{
+		HostID: probe.HostID, Executable: probe.Executable, WorkRoot: pctx.SessionWorkRoot,
+		UserHome: pctx.UserHome, AgentID: run.AgentID, MCPServers: IncludedMCPServerIDs(run, report),
+	}
+	keep := IncludedSkills(report)
+	for _, sk := range run.Skills {
+		if keep[sk.ID] {
+			in.SkillIDs = append(in.SkillIDs, sk.ID)
+		}
+	}
+	return in
 }
 
 // Project emits plans for this Evaluation. Refused reports must not Project.
@@ -77,15 +108,32 @@ func (e Evaluation) Project(run *space.ResolvedAgentRun, pctx ProjectionContext)
 	if e.Adapter == nil {
 		return Plans{}, errors.New("adapter: empty evaluation")
 	}
+	pctx.ForeignMCPServers = e.ForeignMCP
 	np, lp, err := e.Adapter.Project(run, e.Probe, e.Report, pctx)
 	if err != nil {
+		return Plans{}, err
+	}
+	if np.Files, err = CoalesceProjectionFiles(np.Files); err != nil {
 		return Plans{}, err
 	}
 	// Sole common reconcile (Evaluate intent). Adapters and FixtureDriver must not call it.
 	if err := ReconcilePlansCommon(e.Intent, e.Report, np, lp); err != nil {
 		return Plans{}, err
 	}
-	return Plans{Projection: np, Launch: lp}, nil
+	plans := Plans{Projection: np, Launch: lp}
+	if err := CheckProjectedDelivery(run, e.Report, plans); err != nil {
+		return Plans{}, err
+	}
+	return plans, nil
+}
+
+// CheckPlans asks the Host itself whether it accepts these plans and would
+// load only what the Agent declares.
+func (e Evaluation) CheckPlans(plans Plans, pctx ProjectionContext) error {
+	if err := LoadCheck(e.Probe, plans); err != nil {
+		return err
+	}
+	return VerifyPlannedSession(e.Probe, plans, pctx)
 }
 
 // RunPipeline is the check path: Evaluate, then pure-Project when not refused.
@@ -95,16 +143,22 @@ func RunPipeline(reg *Registry, hostID string, run *space.ResolvedAgentRun, pctx
 	if err != nil {
 		return Outcome{}, err
 	}
-	out := Outcome{Report: ev.Report}
+	out := Outcome{Report: ev.Report, Probe: ev.Probe, RefuseReason: ev.RefuseReason}
 	if ev.Report.Decision == "refused" {
 		return out, nil
 	}
 	plans, err := ev.Project(run, pctx)
 	if err != nil {
+		if errors.Is(err, ErrDeliveryIncomplete) {
+			out.Report.Decision = "refused"
+			out.RefuseReason = SafeRefuseReason(err)
+			return out, nil
+		}
 		return out, err
 	}
-	if err := LoadCheck(ev.Probe, plans); err != nil {
+	if err := ev.CheckPlans(plans, pctx); err != nil {
 		out.Report.Decision = "refused"
+		out.RefuseReason = SafeRefuseReason(err)
 		return out, nil
 	}
 	out.Plans = &plans

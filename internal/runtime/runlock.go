@@ -8,10 +8,24 @@ import (
 	"syscall"
 )
 
-const liveLockName = "live.lock"
+const (
+	liveLockName = "live.lock"
+	hostPIDName  = "host.pid"
+)
 
 func liveLockPath(runRoot string) string {
 	return filepath.Join(runRoot, liveLockName)
+}
+
+func hostPIDPath(runRoot string) string {
+	return filepath.Join(runRoot, hostPIDName)
+}
+
+func writeHostPID(runRoot string, pid int) error {
+	if runRoot == "" || pid <= 0 {
+		return nil
+	}
+	return os.WriteFile(hostPIDPath(runRoot), []byte(strconv.Itoa(pid)+"\n"), 0o600)
 }
 
 func writeLiveLock(p Prepared) error {
@@ -25,10 +39,15 @@ func clearLiveLock(p Prepared) {
 	_ = os.Remove(liveLockPath(p.Root))
 }
 
-// runIsLive reports whether this run directory still has a living Agent2Host
-// Execute process. Crash leftovers (kill -9) have a lock whose pid is dead.
+// runIsLive reports whether this run still has a living Agent2Host process
+// or a living Host child. Killing only the parent must not make recovery
+// treat the Host session as leftover.
 func runIsLive(runRoot string) bool {
-	body, err := os.ReadFile(liveLockPath(runRoot))
+	return pidFileAlive(liveLockPath(runRoot)) || pidFileAlive(hostPIDPath(runRoot))
+}
+
+func pidFileAlive(path string) bool {
+	body, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}

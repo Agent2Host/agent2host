@@ -2,7 +2,6 @@ package claude
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/agent2host/agent2host/internal/adapter"
@@ -64,7 +63,22 @@ func claudeIntent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapte
 		addHook("/hooks/agent_stop", run.Hooks.AgentStop)
 		adapter.AppendHookSecrets(&c, run)
 	}
+	for i := range c.Secrets {
+		if strings.HasPrefix(c.Secrets[i].Consumer, "/hooks/") {
+			c.Secrets[i].Enforcement = "unknown"
+		}
+	}
 	return c
+}
+
+func claudeSecretRefs(run *space.ResolvedAgentRun, report compatibility.Report) []adapter.SecretRef {
+	refs := adapter.SecretRefs(run, report)
+	for i := range refs {
+		if strings.HasPrefix(refs[i].Consumer, "/hooks/") {
+			refs[i].DeliverProcessEnv = true
+		}
+	}
+	return refs
 }
 
 func projectClaude(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
@@ -72,12 +86,19 @@ func projectClaude(run *space.ResolvedAgentRun, report compatibility.Report, fil
 	files = append(files, extra...)
 	// Replace the sole agent card. Omit a tools list so Claude keeps its
 	// native tools; Agent scope stays in settings.json permission rules.
-	prefix := AgentsDirRel + "/"
+	cardRel := AgentsDirRel + "/" + run.AgentID + ".md"
+	replaced := false
 	for i, f := range files {
-		if strings.HasPrefix(f.RelPath, prefix) && strings.HasSuffix(f.RelPath, ".md") {
+		if f.RelPath == cardRel {
 			files[i].Content = claudeAgentCard(run)
+			replaced = true
 			break
 		}
+	}
+	if !replaced {
+		files = append(files, adapter.ProjectionFile{
+			RelPath: cardRel, Class: adapter.DestProjection, Content: claudeAgentCard(run), FromContent: run.AgentSpec,
+		})
 	}
 	files = append(files, adapter.ProjectionFile{
 		RelPath: SettingsRel, Class: adapter.DestHostPrivate, Content: settings, FromContent: "adapter:claude-settings",
@@ -129,14 +150,19 @@ func claudeHostFiles(run *space.ResolvedAgentRun, report compatibility.Report, p
 	if claudeShellAskFloor(run) {
 		sandbox["autoAllowBashIfSandboxed"] = false
 	}
+	filesystem := map[string]any{}
 	// OS-level Bash-subprocess read fence. Independent of permissions.deny
 	// (Read/Edit/Grep run in the Host process and bypass this layer). Known
 	// denyRead bugs exist; this is partial protection, not a workspace whitelist.
 	if adapter.ClaudeShouldDenyHomeReads(pctx) {
-		sandbox["filesystem"] = map[string]any{
-			"denyRead":  []string{"~/"},
-			"allowRead": []string{"."},
-		}
+		filesystem["denyRead"] = []string{"~/"}
+		filesystem["allowRead"] = []string{"."}
+	}
+	if denyWrite := claudeDenyWrite(run); len(denyWrite) > 0 {
+		filesystem["denyWrite"] = denyWrite
+	}
+	if len(filesystem) > 0 {
+		sandbox["filesystem"] = filesystem
 	}
 	set := map[string]any{
 		"sandbox": sandbox,
@@ -181,6 +207,15 @@ func claudeHostFiles(run *space.ResolvedAgentRun, report compatibility.Report, p
 		mcpJSON = append(mcpJSON, '\n')
 	}
 	return settings, mcpJSON, extras
+}
+
+// claudeDenyWrite closes the project folder for shell commands. Permission
+// rules only stop the Write and Edit tools.
+func claudeDenyWrite(run *space.ResolvedAgentRun) []string {
+	if adapter.FSWriteAllowed(run) {
+		return nil
+	}
+	return []string{adapter.WorkingDirToken}
 }
 
 func claudeShellApproval(run *space.ResolvedAgentRun) string {
@@ -278,52 +313,21 @@ func claudeAgentCard(run *space.ResolvedAgentRun) []byte {
 }
 
 func claudeHooks(run *space.ResolvedAgentRun, report compatibility.Report) (map[string]any, []adapter.ProjectionFile) {
-	if run.Hooks == nil {
-		return nil, nil
+	hostEvents := map[string]string{
+		adapter.HookSessionStart:   "SessionStart",
+		adapter.HookBeforeToolCall: "PreToolUse",
+		adapter.HookAfterToolCall:  "PostToolUse",
+		adapter.HookAgentStop:      "Stop",
 	}
-	keep := adapter.IncludedHooks(report)
-	evalHooks := len(report.Capabilities.Hooks.Items) > 0
+	bindings := adapter.IncludedHookBindings(adapter.HostClaudeCode, run, report)
 	out := map[string]any{}
-	var extras []adapter.ProjectionFile
-	add := func(hostEvent, prefix string, entries *[]decode.HookEntry) {
-		if entries == nil {
-			return
-		}
-		var hooks []any
-		for i, h := range *entries {
-			ref := fmt.Sprintf("%s/%d", prefix, i)
-			if evalHooks && !keep[ref] {
-				continue
-			}
-			packed := adapter.PackedFilesFromMCP(adapter.DerefFiles(h.Files))
-			cmd, args := adapter.BindWorkspaceArgv(h.Command, adapter.DerefArgs(h.Args), packed)
-			argv := []string{cmd}
-			argv = append(argv, args...)
-			entry := map[string]any{"type": "command", "command": adapter.ShellJoin(argv)}
-			if h.Environment != nil {
-				env := map[string]string{}
-				for _, b := range *h.Environment {
-					env[b.ValueFrom.Environment] = adapter.SecretPlaceholder(b.ValueFrom.Environment)
-				}
-				if len(env) > 0 {
-					entry["env"] = env
-				}
-			}
-			hooks = append(hooks, map[string]any{"hooks": []any{entry}})
-			for _, f := range adapter.DerefFiles(h.Files) {
-				extras = append(extras, adapter.File(f, run, f, nil))
-			}
-		}
-		if len(hooks) > 0 {
-			out[hostEvent] = hooks
-		}
+	for _, b := range bindings {
+		// Command hooks have no env field in Claude Code. They inherit the
+		// Host process environment, see claudeSecretRefs.
+		entry := map[string]any{"type": "command", "command": b.Command}
+		event := hostEvents[b.Event]
+		groups, _ := out[event].([]any)
+		out[event] = append(groups, map[string]any{"hooks": []any{entry}})
 	}
-	add("SessionStart", "/hooks/session_start", run.Hooks.SessionStart)
-	add("PreToolUse", "/hooks/before_tool_call", run.Hooks.BeforeToolCall)
-	add("PostToolUse", "/hooks/after_tool_call", run.Hooks.AfterToolCall)
-	add("Stop", "/hooks/agent_stop", run.Hooks.AgentStop)
-	if len(out) == 0 {
-		return nil, extras
-	}
-	return out, extras
+	return out, adapter.HookFiles(run, bindings)
 }

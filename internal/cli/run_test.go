@@ -14,7 +14,7 @@ import (
 )
 
 func TestCLIRunJSONLaunchesStub(t *testing.T) {
-	home, stub := registerOfficialRun(t, "research-lab")
+	home, stub := registerLaunchRun(t)
 	restore := cli.SetCheckHostsForTest(committed.New(
 		func(string) (string, error) { return stub, nil },
 		func(string) (string, error) { return "1.0.0-test", nil },
@@ -22,7 +22,7 @@ func TestCLIRunJSONLaunchesStub(t *testing.T) {
 	defer restore()
 
 	var out, errb bytes.Buffer
-	code := cli.Main([]string{"a2h", "--home", home, "--json", "--accept-warnings", "run", "research-lab/web-researcher", "--host", "claude-code"}, &out, &errb)
+	code := cli.Main([]string{"a2h", "--home", home, "--json", "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "claude-code"}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("run %d: %s\n%s", code, errb.String(), out.String())
 	}
@@ -62,7 +62,7 @@ func TestCLIRunJSONLaunchesStub(t *testing.T) {
 }
 
 func TestCLIRunDefaultUsesHumanSessionMessages(t *testing.T) {
-	home, stub := registerOfficialRun(t, "research-lab")
+	home, stub := registerLaunchRun(t)
 	restore := cli.SetCheckHostsForTest(committed.New(
 		func(string) (string, error) { return stub, nil },
 		func(string) (string, error) { return "1.0.0-test", nil },
@@ -70,11 +70,11 @@ func TestCLIRunDefaultUsesHumanSessionMessages(t *testing.T) {
 	defer restore()
 
 	var out, errb bytes.Buffer
-	code := cli.Main([]string{"a2h", "--home", home, "run", "research-lab/web-researcher", "--host", "claude-code"}, &out, &errb)
+	code := cli.Main([]string{"a2h", "--home", home, "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "claude-code"}, &out, &errb)
 	if code != cli.ExitOK {
 		t.Fatalf("run %d: stdout=%q stderr=%q", code, out.String(), errb.String())
 	}
-	for _, want := range []string{"Starting web-researcher in Claude Code…", "host-ok", "Session ended."} {
+	for _, want := range []string{"Starting plain-agent in Claude Code…", "host-ok", "Session ended."} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("stdout missing %q: %q", want, out.String())
 		}
@@ -98,7 +98,7 @@ func TestCLIRunRejectsJSONAndVerboseTogether(t *testing.T) {
 }
 
 func TestCLIRunUnexpectedHostExitUsesHumanMessage(t *testing.T) {
-	home, _ := registerOfficialRun(t, "research-lab")
+	home, _ := registerLaunchRun(t)
 	failingHost := filepath.Join(t.TempDir(), "host-fails")
 	if err := os.WriteFile(failingHost, []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func TestCLIRunUnexpectedHostExitUsesHumanMessage(t *testing.T) {
 	defer restore()
 
 	var out, errb bytes.Buffer
-	code := cli.Main([]string{"a2h", "--home", home, "run", "research-lab/web-researcher", "--host", "claude-code"}, &out, &errb)
+	code := cli.Main([]string{"a2h", "--home", home, "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "claude-code"}, &out, &errb)
 	if code != cli.ExitHostProcess {
 		t.Fatalf("exit code = %d, want %d; stdout=%q stderr=%q", code, cli.ExitHostProcess, out.String(), errb.String())
 	}
@@ -123,7 +123,7 @@ func TestCLIRunUnexpectedHostExitUsesHumanMessage(t *testing.T) {
 }
 
 func TestCLIRunClubFAQScopedSecrets(t *testing.T) {
-	home, stub := registerOfficialRun(t, "dev-studio")
+	home, stub := registerLaunchRun(t)
 	restore := cli.SetCheckHostsForTest(committed.New(
 		func(string) (string, error) { return stub, nil },
 		func(string) (string, error) { return "1.0.0-test", nil },
@@ -132,7 +132,7 @@ func TestCLIRunClubFAQScopedSecrets(t *testing.T) {
 	t.Setenv("A2H_TEST_TOKEN", "token-value-must-not-be-recorded")
 	t.Setenv("A2H_TEST_HOOK_TOKEN", "audit-value-must-not-be-recorded")
 	var out, errb bytes.Buffer
-	code := cli.Main([]string{"a2h", "--home", home, "--json", "--accept-warnings", "run", "dev-studio/code-reviewer", "--host", "codex"}, &out, &errb)
+	code := cli.Main([]string{"a2h", "--home", home, "--json", "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "codex"}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("scoped MCP/hook secrets must run, got %d:\n%s\n%s", code, errb.String(), out.String())
 	}
@@ -175,7 +175,7 @@ func TestCLIRunNativeArgsRejected(t *testing.T) {
 }
 
 func TestCLIRunVerboseShowsDetailsAfterUnexpectedExit(t *testing.T) {
-	home, _ := registerOfficialRun(t, "research-lab")
+	home, _ := registerLaunchRun(t)
 	failingHost := filepath.Join(t.TempDir(), "host-fails")
 	if err := os.WriteFile(failingHost, []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func TestCLIRunVerboseShowsDetailsAfterUnexpectedExit(t *testing.T) {
 	defer restore()
 
 	var out, errb bytes.Buffer
-	code := cli.Main([]string{"a2h", "--home", home, "--verbose", "run", "research-lab/web-researcher", "--host", "claude-code"}, &out, &errb)
+	code := cli.Main([]string{"a2h", "--home", home, "--verbose", "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "claude-code"}, &out, &errb)
 	if code != cli.ExitHostProcess {
 		t.Fatalf("exit code = %d, want %d; stdout=%q stderr=%q", code, cli.ExitHostProcess, out.String(), errb.String())
 	}
@@ -223,9 +223,9 @@ func TestCLIRunMissingHostCapabilitiesRefuses(t *testing.T) {
 }
 
 func TestCLIRunUnknownVersionWithCapabilitiesWarns(t *testing.T) {
-	home, stub := registerOfficialRun(t, "dev-studio")
+	home, stub := registerLaunchRun(t)
 	capable := filepath.Join(t.TempDir(), "claude")
-	script := "#!/bin/sh\nif [ \"$1\" = \"--help\" ] || [ \"$1\" = \"--help-all\" ]; then\n  echo '--agent --settings --setting-sources --add-dir --allowedTools --disallowedTools --mcp-config --strict-mcp-config'\n  exit 0\nfi\nexec " + stub + " \"$@\"\n"
+	script := "#!/bin/sh\nif [ \"$1\" = \"--help\" ] || [ \"$1\" = \"--help-all\" ]; then\n  echo '--agent --settings --add-dir --allowedTools --disallowedTools --mcp-config --strict-mcp-config'\n  exit 0\nfi\nexec " + stub + " \"$@\"\n"
 	if err := os.WriteFile(capable, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -237,10 +237,28 @@ func TestCLIRunUnknownVersionWithCapabilitiesWarns(t *testing.T) {
 	t.Setenv("A2H_TEST_TOKEN", "token-value-must-not-be-recorded")
 	t.Setenv("A2H_TEST_HOOK_TOKEN", "audit-value-must-not-be-recorded")
 	var out, errb bytes.Buffer
-	code := cli.Main([]string{"a2h", "--home", home, "--json", "--accept-warnings", "run", "dev-studio/code-reviewer", "--host", "claude-code"}, &out, &errb)
+	code := cli.Main([]string{"a2h", "--home", home, "--json", "--accept-warnings", "run", "launch-ok/plain-agent", "--host", "claude-code"}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("unknown version with required capabilities must be allowed with warnings, got %d stdout=%s stderr=%s", code, out.String(), errb.String())
 	}
+}
+
+func TestCLIRunAntigravityRequiredSandboxRefusesEvenWithAcceptWarnings(t *testing.T) {
+	home, stub := registerOfficialRun(t, "ops-desk")
+	restore := cli.SetCheckHostsForTest(committed.New(
+		func(string) (string, error) { return stub, nil },
+		func(string) (string, error) { return "1.0.0-test", nil },
+	))
+	defer restore()
+	var out, errb bytes.Buffer
+	code := cli.Main([]string{"a2h", "--home", home, "--json", "--accept-warnings", "run", "ops-desk/deploy-guard", "--host", "antigravity-cli"}, &out, &errb)
+	if code != cli.ExitRefused {
+		t.Fatalf("required Antigravity sandbox must refuse run even with --accept-warnings, got %d stdout=%s stderr=%s", code, out.String(), errb.String())
+	}
+	if strings.Contains(out.String(), "Starting") || strings.Contains(errb.String(), "Starting") {
+		t.Fatalf("refused run must not start a Host: stdout=%q stderr=%q", out.String(), errb.String())
+	}
+	assertNoRunDirs(t, home)
 }
 
 func TestCLIRunRefusedNoLaunch(t *testing.T) {
@@ -309,6 +327,72 @@ func assertNoRunDirs(t *testing.T, home string) {
 	}
 }
 
+func registerLaunchRun(t *testing.T) (home, stub string) {
+	t.Helper()
+	src := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(src, "sops"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(src, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(src, rel), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("system.json", `{
+  "schema_version": "agent2host/v1alpha2",
+  "kind": "AgentSystem",
+  "id": "launch-ok",
+  "name": "Launch ok",
+  "description": "Launch fixture without required isolation or MCP.",
+  "version": "0.1.0",
+  "work_root": { "mode": "invocation" },
+  "agents": ["./agents/plain-agent.agent.json"],
+  "skills": {
+    "plain-skill": {
+      "name": "Plain skill",
+      "description": "Launch fixture skill.",
+      "document": "./skills/plain.skill.md"
+    }
+  }
+}
+`)
+	write("agents/plain-agent.agent.json", `{
+  "schema_version": "agent2host/v1alpha1",
+  "kind": "Agent",
+  "id": "plain-agent",
+  "name": "Plain agent",
+  "description": "Launch fixture agent.",
+  "sop": "./sops/plain.sop.md",
+  "skills": ["plain-skill"],
+  "permissions": {
+    "filesystem": { "read": ["working_directory"], "write": ["working_directory"] },
+    "network": { "default": "deny" }
+  },
+  "approvals": { "shell_execute": "on_boundary" }
+}
+`)
+	write("sops/plain.sop.md", "# Plain\n\nLaunch fixture SOP.\n")
+	write("skills/plain.skill.md", "# Plain skill\n")
+	home = t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	var out, errb bytes.Buffer
+	if cli.Main([]string{"a2h", "--home", home, "register", src}, &out, &errb) != 0 {
+		t.Fatalf("register launch-ok: %s", errb.String())
+	}
+	stub = filepath.Join(t.TempDir(), "host")
+	if err := os.WriteFile(stub, []byte(stubHostScript("echo host-ok")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return home, stub
+}
+
 func registerOfficialRun(t *testing.T, system string) (home, stub string) {
 	t.Helper()
 	src, err := fixtures.OfficialSystem(system)
@@ -322,7 +406,7 @@ func registerOfficialRun(t *testing.T, system string) (home, stub string) {
 		t.Fatalf("register %s", errb.String())
 	}
 	stub = filepath.Join(t.TempDir(), "host")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho host-ok\n"), 0o755); err != nil {
+	if err := os.WriteFile(stub, []byte(stubHostScript("echo host-ok")), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return home, stub

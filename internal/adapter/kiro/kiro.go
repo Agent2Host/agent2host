@@ -3,57 +3,36 @@ package kiro
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/compatibility"
-	"github.com/agent2host/agent2host/internal/source/decode"
 	"github.com/agent2host/agent2host/internal/space"
 )
 
 // Kiro Adapter dictionary (not Source). Launch the user's installed Kiro
-// with its own ~/.kiro settings and login. Session agent files are written
-// into that native home and restored after the run.
+// with its own login. Session agent files live in a per-run KIRO_HOME under
+// the run-private directory so concurrent sessions do not share ~/.kiro.
 //
-//	~/.kiro/agents/<id>.json
-//	~/.kiro/skills/<id>/SKILL.md
+//	$A2H_PRIVATE/kiro-home/agents/<id>.json
+//	$A2H_PRIVATE/kiro-home/skills/<id>/SKILL.md
 //	$A2H_WORKSPACE/kiro-home/projection/sop.md
 //
 // SOP body is embedded in the agent prompt. Contexts stay under the workspace
 // root and are referenced via file://$A2H_WORKSPACE/…. Local Kiro CLI has
 // no OS sandbox — Assess stays unsupported/none; required:true refuses.
 const (
-	HomeDirRel   = "kiro-home"
-	AgentsDirRel = "agents"
-	SkillsDirRel = "skills"
-	SettingsRel  = HomeDirRel + "/settings/cli.json"
-	SandboxRel   = "settings/sandbox.json"
-	SOPRel       = HomeDirRel + "/projection/sop.md"
-	EnvHome      = "KIRO_HOME"
+	HomeDirRel     = "kiro-home"
+	SessionHomeRel = adapter.KiroSessionHomeRel
+	AgentsDirRel   = "agents"
+	SkillsDirRel   = "skills"
+	SettingsRel    = HomeDirRel + "/settings/cli.json"
+	SandboxRel     = "settings/sandbox.json"
+	SOPRel         = HomeDirRel + "/projection/sop.md"
+	EnvHome        = "KIRO_HOME"
 )
 
-func kiroAgentJSON(run *space.ResolvedAgentRun) []byte {
-	if run == nil {
-		return []byte("{}\n")
-	}
-	doc := struct {
-		Name           string `json:"name"`
-		Description    string `json:"description,omitempty"`
-		Prompt         string `json:"prompt,omitempty"`
-		WelcomeMessage string `json:"welcomeMessage,omitempty"`
-	}{
-		Name:           run.AgentID,
-		Description:    run.Description,
-		WelcomeMessage: run.Description,
-	}
-	if body := adapter.CopyContent(run, run.SOP); len(body) > 0 {
-		doc.Prompt = strings.TrimRight(string(body), "\n")
-	}
-	b, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return []byte("{}\n")
-	}
-	return append(b, '\n')
+func SessionHomeToken() string {
+	return adapter.PrivateToken + "/" + SessionHomeRel
 }
 
 func kiroIntent(run *space.ResolvedAgentRun, probe adapter.ProbeResult) adapter.ControlIntent {
@@ -140,9 +119,6 @@ func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files
 		if f.RelPath == agentRel {
 			files[i].Class = adapter.DestNativeHome
 		}
-		if strings.HasPrefix(f.RelPath, SkillsDirRel+"/") {
-			files[i].Class = adapter.DestNativeHome
-		}
 	}
 	if dialect == adapter.DialectKiroAgentJSONV3 {
 		sandbox, _ := json.MarshalIndent(kiroSandboxDoc(run), "", "  ")
@@ -152,9 +128,10 @@ func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files
 	}
 	// 2.x keeps the V2 writing. 3.x defaults to V3, so --v3 is unnecessary.
 	lp.Args = []string{"--agent", run.AgentID}
-	if lp.Env != nil {
-		delete(lp.Env, EnvHome)
+	if lp.Env == nil {
+		lp.Env = map[string]string{}
 	}
+	lp.Env[EnvHome] = SessionHomeToken()
 	return files, lp
 }
 
@@ -174,7 +151,7 @@ func kiroAgentDoc(run *space.ResolvedAgentRun, report compatibility.Report, dial
 		"name":           run.AgentID,
 		"description":    run.Description,
 		"welcomeMessage": run.Description,
-		"includeMcpJson": true,
+		"includeMcpJson": false,
 		"prompt":         sopURI,
 		"tools":          kiroNativeTools(run, report),
 		"resources":      append([]string{sopURI}, kiroResources(run, report)...),
@@ -194,6 +171,15 @@ func kiroAgentDoc(run *space.ResolvedAgentRun, report compatibility.Report, dial
 	}
 	hooks, hookFiles := kiroHooks(run, report, dialect)
 	extras = append(extras, hookFiles...)
+	if guard, ok := kiroGuardHook(run); ok && dialect != adapter.DialectKiroAgentJSONV3 {
+		events, _ := hooks.(map[string]any)
+		if events == nil {
+			events = map[string]any{}
+		}
+		list, _ := events["preToolUse"].([]any)
+		events["preToolUse"] = append(list, guard)
+		hooks = events
+	}
 	if hooks != nil {
 		doc["hooks"] = hooks
 	}
@@ -233,6 +219,9 @@ func kiroResources(run *space.ResolvedAgentRun, report compatibility.Report) []s
 		}
 		out = append(out, "file://"+adapter.WorkspaceToken+"/"+ctx.Path)
 	}
+	if run.Output != nil && run.Output.Schema != "" && (report.Capabilities.OutputSchema.Disposition == "" || report.Capabilities.OutputSchema.Disposition == "include") {
+		out = append(out, "file://"+adapter.WorkspaceToken+"/"+run.Output.Schema)
+	}
 	return out
 }
 
@@ -260,10 +249,9 @@ func kiroAllowedTools(run *space.ResolvedAgentRun, report compatibility.Report) 
 	}
 	if shell == "never" {
 		out = append(out, "shell")
-		if adapter.FSWriteAllowed(run) {
-			out = append(out, "write")
-		}
 	}
+	// "write" never goes here: it would allow every path on the computer.
+	// kiroToolsSettings allows the project folder instead.
 	for _, sid := range adapter.IncludedMCPServerIDs(run, report) {
 		for _, tool := range run.MCPServers[sid].Tools {
 			out = append(out, "@"+sid+"/"+tool.Name)
@@ -280,16 +268,15 @@ func kiroToolsSettings(run *space.ResolvedAgentRun) map[string]any {
 		"denyByDefault": false,
 	}
 	if adapter.NetworkDenied(run) {
-		bash["deniedCommands"] = []string{`^curl\b`, `^wget\b`, `^nc\b`, `^ncat\b`}
+		// CLI 2.x deniedCommands are full-string regexes anchored with \A and \z
+		// (https://kiro.dev/docs/cli/reference/built-in-tools/). Prefix patterns
+		// such as ^curl\b do not match curl with arguments. These rules cover
+		// the bare command, arguments, surrounding whitespace, and common
+		// absolute paths. They are not a complete network block.
+		bash["deniedCommands"] = kiroDeniedNetworkCommandPatterns()
 	}
-	shell := "on_boundary"
-	if run.Approvals != nil && run.Approvals.ShellExecute != nil {
-		shell = *run.Approvals.ShellExecute
-	}
-	if shell == "always" {
-		bash["denyByDefault"] = true
-		bash["allowedCommands"] = []string{}
-	}
+	// denyByDefault would refuse a command instead of asking about it. Shell is
+	// left out of allowedTools, so Kiro asks for each command.
 	out := map[string]any{"execute_bash": bash, "shell": bash}
 	if !adapter.FSReadAllowed(run) {
 		denyAll := map[string]any{"deniedPaths": []string{"**"}}
@@ -299,10 +286,29 @@ func kiroToolsSettings(run *space.ResolvedAgentRun) map[string]any {
 	}
 	if !adapter.FSWriteAllowed(run) {
 		out["write"] = map[string]any{"deniedPaths": []string{"**"}}
+	} else if _, ok := adapter.KiroWriteGuard(); ok {
+		// Kiro's working directory is the project folder. It asks about any
+		// other path. The guard hook covers paths that only look inside.
+		out["write"] = map[string]any{"allowedPaths": []string{"./**"}}
 	}
 	if adapter.NetworkDenied(run) {
 		out["web_fetch"] = map[string]any{"allowedUrls": []string{}, "deniedUrls": []string{".*"}}
 		out["web_search"] = map[string]any{"allowedUrls": []string{}, "deniedUrls": []string{".*"}}
+	}
+	return out
+}
+
+// kiroDeniedNetworkCommandPatterns returns CLI 2.x shell deniedCommands for
+// curl, wget, nc, and ncat. Patterns avoid look-around, which Kiro rejects.
+func kiroDeniedNetworkCommandPatterns() []string {
+	names := []string{"curl", "ncat", "nc", "wget"}
+	dirs := []string{"/bin", "/opt/homebrew/bin", "/usr/bin", "/usr/local/bin"}
+	out := make([]string, 0, len(names)*(1+len(dirs)))
+	for _, name := range names {
+		out = append(out, `\s*`+name+`(\s+.*)?\s*`)
+		for _, dir := range dirs {
+			out = append(out, `\s*`+dir+`/`+name+`(\s+.*)?\s*`)
+		}
 	}
 	return out
 }
@@ -335,61 +341,47 @@ func kiroMCPServers(run *space.ResolvedAgentRun, report compatibility.Report) (m
 	return servers, extras
 }
 
+func kiroGuardHook(run *space.ResolvedAgentRun) (map[string]any, bool) {
+	command, ok := adapter.KiroWriteGuard()
+	if !ok || !adapter.FSWriteAllowed(run) {
+		return nil, false
+	}
+	return map[string]any{"type": "command", "command": command, "matcher": "fs_write"}, true
+}
+
 func kiroHooks(run *space.ResolvedAgentRun, report compatibility.Report, dialect string) (any, []adapter.ProjectionFile) {
-	if run.Hooks == nil {
-		return nil, nil
-	}
-	keep := adapter.IncludedHooks(report)
-	evalHooks := len(report.Capabilities.Hooks.Items) > 0
-	out := map[string]any{}
-	var extras []adapter.ProjectionFile
-	add := func(hostEvent, prefix string, entries *[]decode.HookEntry) {
-		if entries == nil {
-			return
-		}
-		var hooks []any
-		for i, h := range *entries {
-			ref := fmt.Sprintf("%s/%d", prefix, i)
-			if evalHooks && !keep[ref] {
-				continue
-			}
-			packed := adapter.PackedFilesFromMCP(adapter.DerefFiles(h.Files))
-			cmd, args := adapter.BindWorkspaceArgv(h.Command, adapter.DerefArgs(h.Args), packed)
-			argv := []string{cmd}
-			argv = append(argv, args...)
-			entry := map[string]any{"type": "command", "command": adapter.ShellJoin(argv)}
-			if h.Environment != nil {
-				env := map[string]string{}
-				for _, b := range *h.Environment {
-					env[b.ValueFrom.Environment] = adapter.HostEnvInterpolation(b.ValueFrom.Environment)
-				}
-				if len(env) > 0 {
-					entry["env"] = env
-				}
-			}
-			hooks = append(hooks, entry)
-			for _, f := range adapter.DerefFiles(h.Files) {
-				extras = append(extras, adapter.File(f, run, f, nil))
-			}
-		}
-		if len(hooks) > 0 {
-			out[hostEvent] = hooks
-		}
-	}
 	// kiro-cli 2.20.1 embeds hooks in the agent JSON with camelCase triggers
 	// (agentSpawn / preToolUse / postToolUse / stop). PascalCase names
 	// (AgentSpawn, …) invalidate the entire agent file → "agent not found".
-	add("agentSpawn", "/hooks/session_start", run.Hooks.SessionStart)
-	add("preToolUse", "/hooks/before_tool_call", run.Hooks.BeforeToolCall)
-	add("postToolUse", "/hooks/after_tool_call", run.Hooks.AfterToolCall)
-	add("stop", "/hooks/agent_stop", run.Hooks.AgentStop)
-	if len(out) == 0 {
-		return nil, extras
+	hostEvents := map[string]string{
+		adapter.HookSessionStart:   "agentSpawn",
+		adapter.HookBeforeToolCall: "preToolUse",
+		adapter.HookAfterToolCall:  "postToolUse",
+		adapter.HookAgentStop:      "stop",
 	}
+	bindings := adapter.IncludedHookBindings(adapter.HostKiro, run, report)
+	if len(bindings) == 0 {
+		return nil, nil
+	}
+	out := map[string]any{}
+	for _, b := range bindings {
+		entry := map[string]any{"type": "command", "command": b.Command}
+		if len(b.EnvVars) > 0 {
+			env := map[string]string{}
+			for _, name := range b.EnvVars {
+				env[name] = adapter.HostEnvInterpolation(name)
+			}
+			entry["env"] = env
+		}
+		event := hostEvents[b.Event]
+		entries, _ := out[event].([]any)
+		out[event] = append(entries, entry)
+	}
+	files := adapter.HookFiles(run, bindings)
 	if dialect == adapter.DialectKiroAgentJSONV3 {
-		return kiroV3Hooks(out), extras
+		return kiroV3Hooks(out), files
 	}
-	return out, extras
+	return out, files
 }
 
 func kiroV3Hooks(legacy map[string]any) []any {

@@ -7,11 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/agent2host/agent2host/internal/source/decode"
 	"github.com/agent2host/agent2host/internal/space"
 )
 
 var (
+	ErrWorkRootChanged  = errors.New("runtime: fixed work root changed after approval")
 	ErrWorkRootEscape   = errors.New("runtime: work root escapes the home directory")
 	ErrWorkRootProject  = errors.New("runtime: --project is only valid when work_root.mode is invocation")
 	ErrWorkRootMissing  = errors.New("runtime: --project directory does not exist")
@@ -28,6 +31,8 @@ type WorkRootResolution struct {
 	Path    string
 	Exists  bool
 	Created bool
+	home    string
+	rel     string
 }
 
 // ResolveWorkRoot turns a System declaration into an absolute directory.
@@ -58,31 +63,53 @@ func ResolveRunWorkRoot(run *space.ResolvedAgentRun, projectFlag, cwd, userHome 
 	return ResolveWorkRoot(decl, projectFlag, cwd, userHome)
 }
 
-// EnsureWorkRoot creates a missing fixed archive root. Invocation roots must already exist.
+// EnsureWorkRoot uses the same physical path that check/run originally
+// displayed. A new link must not redirect an already approved reservation.
 func EnsureWorkRoot(res WorkRootResolution) (WorkRootResolution, error) {
-	if res.Path == "" {
-		return res, fmt.Errorf("runtime: empty work root")
-	}
-	st, err := os.Lstat(res.Path)
-	if err == nil {
+	if res.Mode != decode.WorkRootFixed {
+		st, err := os.Lstat(res.Path)
+		if os.IsNotExist(err) {
+			return res, ErrWorkRootMissing
+		}
+		if err != nil {
+			return res, err
+		}
 		if !st.IsDir() {
 			return res, ErrWorkRootNotDir
 		}
 		res.Exists = true
 		return res, nil
 	}
-	if !os.IsNotExist(err) {
+	fresh, err := recheckFixed(res)
+	if err != nil || fresh.Exists {
+		return fresh, err
+	}
+	// Walk the canonical path without following any newly introduced links.
+	dir, err := openDirUnder(res.home, res.Path, 0o755)
+	if err != nil {
 		return res, err
 	}
-	if res.Mode != decode.WorkRootFixed {
-		return res, ErrWorkRootMissing
-	}
-	if err := os.MkdirAll(res.Path, 0o755); err != nil {
+	defer dir.Close()
+	fresh, err = recheckFixed(res)
+	if err != nil {
 		return res, err
 	}
-	res.Exists = true
-	res.Created = true
-	return res, nil
+	if !fresh.Exists {
+		return res, ErrWorkRootChanged
+	}
+	fresh.Created = true
+	return fresh, nil
+}
+
+func recheckFixed(res WorkRootResolution) (WorkRootResolution, error) {
+	fresh, err := resolveFixed(res.rel, res.home)
+	if err != nil {
+		return res, err
+	}
+	if fresh.home != res.home || fresh.Path != res.Path || (res.Exists && !fresh.Exists) {
+		return res, ErrWorkRootChanged
+	}
+	return fresh, nil
 }
 
 func resolveFixed(rel, userHome string) (WorkRootResolution, error) {
@@ -96,39 +123,52 @@ func resolveFixed(rel, userHome string) (WorkRootResolution, error) {
 	if err != nil {
 		return WorkRootResolution{}, err
 	}
-	if real, err := filepath.EvalSymlinks(home); err == nil {
-		home = real
-	}
-	abs := filepath.Clean(filepath.Join(home, filepath.FromSlash(rel)))
-	if err := confinedToHome(abs, home); err != nil {
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
 		return WorkRootResolution{}, err
 	}
-	exists := false
-	if st, err := os.Lstat(abs); err == nil {
-		if !st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
-			return WorkRootResolution{}, ErrWorkRootNotDir
+	res := WorkRootResolution{Mode: decode.WorkRootFixed, home: home, rel: rel, Path: home}
+	// Check every declared component. A missing suffix is safe to plan only
+	// after its existing parent has been resolved inside the real home.
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		next := filepath.Join(res.Path, part)
+		st, err := os.Lstat(next)
+		if os.IsNotExist(err) {
+			res.Path = filepath.Join(res.Path, filepath.Join(parts[i:]...))
+			return res, nil
 		}
-		exists = st.IsDir() || st.Mode()&os.ModeSymlink != 0
-		if err := rejectEscapingSymlink(abs, home); err != nil {
+		if err != nil {
 			return WorkRootResolution{}, err
 		}
 		if st.Mode()&os.ModeSymlink != 0 {
-			target, err := filepath.EvalSymlinks(abs)
+			next, err = filepath.EvalSymlinks(next)
 			if err != nil {
 				return WorkRootResolution{}, err
 			}
-			if err := confinedToHome(target, home); err != nil {
+			if err := confinedToHome(next, home); err != nil {
 				return WorkRootResolution{}, ErrWorkRootSymlink
 			}
-			abs = target
-			exists = true
+			st, err = os.Stat(next)
+			if err != nil {
+				return WorkRootResolution{}, err
+			}
 		}
-	} else if !os.IsNotExist(err) {
-		return WorkRootResolution{}, err
-	} else if err := rejectEscapingAncestorSymlink(abs, home); err != nil {
+		if !st.IsDir() {
+			return WorkRootResolution{}, ErrWorkRootNotDir
+		}
+		res.Path = next
+	}
+	real, err := filepath.EvalSymlinks(res.Path)
+	if err != nil {
 		return WorkRootResolution{}, err
 	}
-	return WorkRootResolution{Mode: decode.WorkRootFixed, Path: abs, Exists: exists}, nil
+	if err := confinedToHome(real, home); err != nil {
+		return WorkRootResolution{}, err
+	}
+	res.Path = real
+	res.Exists = true
+	return res, nil
 }
 
 func resolveInvocation(projectFlag, cwd string) (WorkRootResolution, error) {
@@ -184,65 +224,43 @@ func checkPathFromHome(rel string) error {
 }
 
 func confinedToHome(abs, home string) error {
-	realHome := home
-	if h, err := filepath.EvalSymlinks(home); err == nil {
-		realHome = h
-	}
-	rel, err := filepath.Rel(realHome, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+	rel, err := filepath.Rel(home, abs)
+	if err != nil || !filepath.IsLocal(rel) {
 		return ErrWorkRootEscape
 	}
 	return nil
 }
 
-func rejectEscapingSymlink(path, home string) error {
-	st, err := os.Lstat(path)
+// Open each component relative to the directory already opened. This keeps
+// concurrent changes to a parent symlink from redirecting mkdir or open.
+func openDirUnder(base, dir string, mode os.FileMode) (*os.File, error) {
+	rel, err := filepath.Rel(base, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, ErrPathEscape
+	}
+	current, err := os.Open(base)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if st.Mode()&os.ModeSymlink == 0 {
-		return nil
+	if rel == "." {
+		return current, nil
 	}
-	target, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	if err := confinedToHome(target, home); err != nil {
-		return ErrWorkRootSymlink
-	}
-	return nil
-}
-
-func rejectEscapingAncestorSymlink(abs, home string) error {
-	cur := abs
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return nil
-		}
-		if err := confinedToHome(parent, home); err != nil {
-			return err
-		}
-		if st, err := os.Lstat(parent); err == nil && st.Mode()&os.ModeSymlink != 0 {
-			if err := rejectEscapingSymlink(parent, home); err != nil {
-				return err
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		path := filepath.Join(current.Name(), part)
+		fd := int(current.Fd())
+		const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
+		next, err := unix.Openat(fd, part, flags, 0)
+		if err == unix.ENOENT && mode != 0 {
+			err = unix.Mkdirat(fd, part, uint32(mode.Perm()))
+			if err == nil || err == unix.EEXIST {
+				next, err = unix.Openat(fd, part, flags, 0)
 			}
 		}
-		if samePath(parent, home) {
-			return nil
+		current.Close()
+		if err != nil {
+			return nil, &os.PathError{Op: "open directory", Path: path, Err: err}
 		}
-		cur = parent
+		current = os.NewFile(uintptr(next), path)
 	}
-}
-
-func samePath(a, b string) bool {
-	ra, errA := filepath.EvalSymlinks(a)
-	rb, errB := filepath.EvalSymlinks(b)
-	if errA != nil {
-		ra = a
-	}
-	if errB != nil {
-		rb = b
-	}
-	return filepath.Clean(ra) == filepath.Clean(rb)
+	return current, nil
 }

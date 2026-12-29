@@ -12,14 +12,15 @@ func TestProjectDigestStableAcrossGenerations(t *testing.T) {
 	reg := committed.New(foundLook(), stubVersion)
 	req := true
 	run := withNetworkAllow(sampleRun(false, false))
+	iso := "none"
 	run.Contexts = []space.ResolvedContext{
-		{Path: "contexts/z-notes.md", Required: &req},
-		{Path: "contexts/a-handbook.md", Required: &req},
+		{Path: "contexts/z-notes.md", Required: &req, Isolation: &iso},
+		{Path: "contexts/a-handbook.md", Required: &req, Isolation: &iso},
 	}
 	run.Content["contexts/z-notes.md"] = []byte("z\n")
 	run.Content["contexts/a-handbook.md"] = []byte("a\n")
 
-	hosts := []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex}
+	hosts := []string{adapter.HostClaudeCode, adapter.HostKiro, adapter.HostCodex, adapter.HostAntigravityCLI}
 	for _, host := range hosts {
 		t.Run(host, func(t *testing.T) {
 			var first string

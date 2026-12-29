@@ -11,6 +11,7 @@ const (
 	DialectCodexSandboxMode       = "codex-sandbox-mode"
 	DialectKiroAgentJSONV2        = "kiro-agent-json-v2"
 	DialectKiroAgentJSONV3        = "kiro-agent-json-v3"
+	DialectAntigravitySettings    = "antigravity-settings"
 )
 
 // FormatSpec is one Host writing Agent2Host already knows how to emit.
@@ -25,7 +26,7 @@ func registeredFormats(hostID string) []FormatSpec {
 	case HostClaudeCode:
 		return []FormatSpec{{
 			ID:       DialectClaudeSettings,
-			Required: []string{"--agent", "--settings", "--setting-sources", "--add-dir", "--disallowedTools", "--mcp-config", "--strict-mcp-config"},
+			Required: []string{"--agent", "--settings", "--add-dir", "--disallowedTools", "--mcp-config", "--strict-mcp-config"},
 		}}
 	case HostCodex:
 		return []FormatSpec{
@@ -37,6 +38,11 @@ func registeredFormats(hostID string) []FormatSpec {
 			{ID: DialectKiroAgentJSONV3, Required: []string{"--agent"}},
 			{ID: DialectKiroAgentJSONV2, Required: []string{"--agent"}},
 		}
+	case HostAntigravityCLI:
+		return []FormatSpec{{
+			ID:       DialectAntigravitySettings,
+			Required: []string{"--agent", "--settings", "--add-dir", "--sandbox", "--mode", "--no-server"},
+		}}
 	default:
 		return nil
 	}
@@ -146,6 +152,8 @@ func preferredFormat(hostID string) string {
 		return DialectCodexPermissionProfile
 	case HostClaudeCode:
 		return DialectClaudeSettings
+	case HostAntigravityCLI:
+		return DialectAntigravitySettings
 	default:
 		return formats[0].ID
 	}

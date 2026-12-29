@@ -110,9 +110,9 @@ func (r *Registry) Get(systemID string) (Record, error) {
 	return rec, nil
 }
 
-// WithWrite holds the registry write lock, re-reads, runs fn, and atomically
-// replaces registry.json. Must not be used to hold the lock during Artifact build.
-func (r *Registry) WithWrite(fn func(*Document) error) error {
+// WithLock holds the registry write lock for a publish-to-register or
+// delete-to-GC window. Nested WithWrite on the same Registry deadlocks.
+func (r *Registry) WithLock(fn func() error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	lk, err := acquire(r.registryLockPath())
@@ -120,6 +120,20 @@ func (r *Registry) WithWrite(fn func(*Document) error) error {
 		return err
 	}
 	defer func() { _ = lk.Unlock() }()
+	return fn()
+}
+
+// WithWrite holds the registry write lock, re-reads, runs fn, and atomically
+// replaces registry.json. Must not be used to hold the lock during Artifact build.
+func (r *Registry) WithWrite(fn func(*Document) error) error {
+	return r.WithLock(func() error {
+		return r.WriteLocked(fn)
+	})
+}
+
+// WriteLocked re-reads, runs fn, and atomically replaces registry.json.
+// The caller must already hold WithLock.
+func (r *Registry) WriteLocked(fn func(*Document) error) error {
 	doc, err := r.read()
 	if err != nil {
 		return err

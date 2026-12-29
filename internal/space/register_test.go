@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -283,6 +284,95 @@ func TestRegisterConcurrentSameSystem(t *testing.T) {
 			t.Fatalf("revisions %s vs %s", first, r)
 		}
 	}
+}
+
+func TestRegisterAndRemoveCrossProcessKeepsPublishedArtifact(t *testing.T) {
+	switch os.Getenv("A2H_REGISTER_GC_HELPER") {
+	case "register":
+		sp, err := space.Open(os.Getenv("A2H_TEST_HOME"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sp.Register(os.Getenv("A2H_TEST_SRC")); err != nil {
+			t.Fatal(err)
+		}
+		return
+	case "remove":
+		sp, err := space.Open(os.Getenv("A2H_TEST_HOME"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.Remove(os.Getenv("A2H_TEST_ID")); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	home := t.TempDir()
+	srcA := fixtureTree(t, "valid", "markdown-leading-dashes")
+	srcB := fixtureTree(t, "valid", "env-example")
+	sp, err := space.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.Register(srcB); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 12; i++ {
+		if err := sp.Remove("fm"); err != nil && !isUnknownSystem(err) {
+			t.Fatal(err)
+		}
+		if _, err := sp.Register(srcB); err != nil {
+			t.Fatal(err)
+		}
+		regCmd := helperCmd(t, "register", home, srcA, "")
+		rmCmd := helperCmd(t, "remove", home, "", "env-ex")
+		if err := regCmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rmCmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := regCmd.Wait(); err != nil {
+			t.Fatalf("register helper: %v", err)
+		}
+		if err := rmCmd.Wait(); err != nil {
+			t.Fatalf("remove helper: %v", err)
+		}
+		reg, err := registry.New(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := reg.Get("fm")
+		if err != nil {
+			t.Fatalf("iteration %d: registered system missing: %v", i, err)
+		}
+		st, err := store.New(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Load(rec.ActiveRevision); err != nil {
+			t.Fatalf("iteration %d: published artifact was GCd: %v", i, err)
+		}
+	}
+}
+
+func helperCmd(t *testing.T, role, home, src, id string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRegisterAndRemoveCrossProcessKeepsPublishedArtifact$", "-test.count=1")
+	cmd.Env = append(os.Environ(),
+		"A2H_REGISTER_GC_HELPER="+role,
+		"A2H_TEST_HOME="+home,
+		"A2H_TEST_SRC="+src,
+		"A2H_TEST_ID="+id,
+	)
+	return cmd
+}
+
+func isUnknownSystem(err error) bool {
+	var re *registry.Error
+	return errors.As(err, &re) && re.Kind == registry.KindUnknown
 }
 
 func TestRemoveUnregistersAndKeepsSource(t *testing.T) {

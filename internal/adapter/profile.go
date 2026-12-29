@@ -23,6 +23,8 @@ type Profile struct {
 	// MCPToolIsolationEnforce is Assess-time MCP tool visibility enforcement when
 	// ControlMCP is planned. Empty defaults to unknown (safe for unverified Hosts).
 	MCPToolIsolationEnforce string
+	// MCPIsolationScope is the visibility scope of Host MCP tools. Empty uses IsolationScope.
+	MCPIsolationScope string
 	// No permGrantSubseteq here on purpose. The grant marker must be derived
 	// from the projection, never a hand-written profile constant. It is
 	// computed per run by each host's securityPolicy (see *_adapter.go).
@@ -68,11 +70,11 @@ func Assess(run *space.ResolvedAgentRun, probe ProbeResult, p Profile, intent Co
 	for _, ctx := range run.Contexts {
 		req := ctx.Required
 		loading := "on_demand"
-		iso := "required"
+		iso := "none"
 		if ctx.Loading != nil {
 			loading = *ctx.Loading
 		}
-		if ctx.Isolation != nil {
+		if ctx.Isolation != nil && *ctx.Isolation != "" {
 			iso = *ctx.Isolation
 		}
 		sup := p.ContextSupport
@@ -84,11 +86,21 @@ func Assess(run *space.ResolvedAgentRun, probe ProbeResult, p Profile, intent Co
 			Support: sup, Scope: "agent", Confidence: "documented",
 		})
 		if iso == "required" {
+			enforce := p.IsolationEnforce
+			if enforce == "" {
+				enforce = "unknown"
+			}
+			support := "mapped"
+			conf := "documented"
+			if enforce == "unknown" {
+				support = "unknown"
+				conf = "unknown"
+			}
 			a.ContextIsolation = append(a.ContextIsolation, compatibility.IsolationAssess{
 				Path: ctx.Path, Required: reqBool(req, true),
-				Support: "mapped", Scope: p.IsolationScope,
-				Enforcement: plannedEnforce(intent, ControlIsolation, p.IsolationEnforce),
-				Confidence:  "documented",
+				Support: support, Scope: p.IsolationScope,
+				Enforcement: enforce,
+				Confidence:  conf,
 			})
 		}
 	}
@@ -112,12 +124,23 @@ func Assess(run *space.ResolvedAgentRun, probe ProbeResult, p Profile, intent Co
 				Invocable: &inv, ServerConnected: &connected,
 			})
 		}
+		scope := p.MCPIsolationScope
+		if scope == "" {
+			scope = p.IsolationScope
+		}
+		support := "approximate"
+		conf := "documented"
+		enforce := mcpToolIsolationEnforcement(intent, p)
+		if enforce == "unknown" {
+			support = "unknown"
+			conf = "unknown"
+		}
 		a.MCPToolIsolation = append(a.MCPToolIsolation, compatibility.MCPIsoAssess{
 			ServerID:    sid,
-			Support:     "approximate",
-			Scope:       p.IsolationScope,
-			Enforcement: mcpToolIsolationEnforcement(intent, p),
-			Confidence:  "documented",
+			Support:     support,
+			Scope:       scope,
+			Enforcement: enforce,
+			Confidence:  conf,
 		})
 	}
 

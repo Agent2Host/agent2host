@@ -1,7 +1,8 @@
 package adapter
 
 import (
-	"bytes"
+	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 )
@@ -17,12 +18,12 @@ func defaultLookPath(file string) (string, error) {
 }
 
 func defaultVersion(exe string) (string, error) {
-	cmd := exec.Command(exe, "--version")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
+	res := runBounded(boundedCommand{Exe: exe, Args: []string{"--version"}, Env: checkProcessEnv()})
+	if res.Err != nil {
+		return "", errors.New(res.reason())
 	}
-	line := strings.TrimSpace(string(bytes.SplitN(out, []byte("\n"), 2)[0]))
+	line, _, _ := strings.Cut(res.Stdout, "\n")
+	line = strings.TrimSpace(line)
 	if line == "" {
 		return "unknown", nil
 	}
@@ -46,7 +47,15 @@ func ProbeBinary(hostID, bin string, look LookPathFunc, version VersionFunc) (Pr
 	p.Found = true
 	p.Executable = normalizeExe(exe)
 	ver, err := version(p.Executable)
-	if err != nil || ver == "" {
+	if err != nil {
+		// Do not ask a program that just hung or failed any more questions.
+		p.HostVersion = "unknown"
+		p.Capabilities = CapabilitySnapshot{Missing: requiredCapabilityIDs(hostID)}
+		p.Problem = fmt.Sprintf("%s does not answer: %v. Start it once by hand to see what is wrong", bin, err)
+		p.Fingerprint = Fingerprint(hostID, "unusable", p.Executable)
+		return p, nil
+	}
+	if ver == "" {
 		ver = "unknown"
 	}
 	p.HostVersion = ver

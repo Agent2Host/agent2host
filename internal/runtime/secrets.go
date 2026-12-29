@@ -3,12 +3,14 @@ package runtime
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/agent2host/agent2host/internal/adapter"
+	"golang.org/x/sys/unix"
 )
 
 type resolvedSecrets struct {
@@ -22,20 +24,33 @@ func resolveSecrets(refs []adapter.SecretRef, getenv func(string) string) (resol
 		getenv = os.Getenv
 	}
 	out := resolvedSecrets{values: map[string]string{}}
+	omitted, inEnv := map[string]bool{}, map[string]bool{}
 	for _, ref := range refs {
 		if ref.Name == "" {
 			continue
 		}
 		v := getenv(ref.Name)
+		if adapter.LaunchProtectedEnv(ref.Name) {
+			if ref.Required {
+				return resolvedSecrets{}, fmt.Errorf("%w: required environment %s conflicts with a protected launch key", ErrMissingSecret, ref.Name)
+			}
+			v = ""
+		}
 		if v == "" {
 			if ref.Required {
 				return resolvedSecrets{}, fmt.Errorf("%w: %s", ErrMissingSecret, ref.Name)
 			}
-			out.omitted = append(out.omitted, ref.Name)
+			if !omitted[ref.Name] {
+				omitted[ref.Name] = true
+				out.omitted = append(out.omitted, ref.Name)
+			}
 			continue
 		}
 		out.values[ref.Name] = v
-		if adapter.HostProcessConsumer(ref.Consumer) || ref.DeliverProcessEnv {
+		// Several consumers may share a name. The Host process gets it once,
+		// and only if one of them asks for process delivery.
+		if !inEnv[ref.Name] && (adapter.HostProcessConsumer(ref.Consumer) || ref.DeliverProcessEnv) {
+			inEnv[ref.Name] = true
 			out.env = append(out.env, ref.Name+"="+v)
 		}
 	}
@@ -222,8 +237,15 @@ func wipeSecrets(p Prepared, plan adapter.NativeProjectionPlan, values map[strin
 		if err != nil {
 			return err
 		}
+		real, err := plannedDirIsReal(p, root, filepath.Dir(dest))
+		if err != nil {
+			return err
+		}
+		if !real {
+			continue
+		}
 		if bytes.Contains(f.Content, []byte(adapter.SecretPlaceholderPrefix)) {
-			if err := os.WriteFile(dest, f.Content, secretFileMode(f)); err != nil {
+			if err := replaceFile(dest, f.Content, secretFileMode(f)); err != nil {
 				return err
 			}
 			continue
@@ -235,6 +257,24 @@ func wipeSecrets(p Prepared, plan adapter.NativeProjectionPlan, values map[strin
 	return nil
 }
 
+// plannedDirIsReal reports whether dir still exists below root without a link
+// on the way. A session can replace a folder with a link to a user folder, and
+// cleanup must not write there. The run directory itself is deleted later.
+func plannedDirIsReal(p Prepared, root, dir string) (bool, error) {
+	if rel, err := filepath.Rel(p.Root, dir); err == nil && filepath.IsLocal(rel) {
+		root = p.Root
+	}
+	d, err := openDirUnder(root, dir, 0)
+	switch {
+	case err == nil:
+		return true, d.Close()
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ELOOP):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
 // minSecretScrubLen skips short values so wipe does not delete common
 // substrings such as "dev" or "test" from unrelated planned files.
 const minSecretScrubLen = 8
@@ -243,15 +283,17 @@ func scrubSecretValuesInFile(path string, values map[string]string, mode os.File
 	if len(values) == 0 {
 		return nil
 	}
+	// The session may have replaced a planned file. Never follow a link out of
+	// the run directory.
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
 	body, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
 		return err
-	}
-	if mode == 0 {
-		mode = filePermOr(path, 0o600)
 	}
 	changed := false
 	for _, val := range values {
@@ -264,15 +306,18 @@ func scrubSecretValuesInFile(path string, values map[string]string, mode os.File
 	if !changed {
 		return nil
 	}
-	return os.WriteFile(path, body, mode)
+	return replaceFile(path, body, mode)
 }
 
-func filePermOr(path string, fallback os.FileMode) os.FileMode {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return fallback
+// replaceFile writes a new file over path. Unlike WriteFile it does not write
+// through a symlink left at path.
+func replaceFile(path string, body []byte, mode os.FileMode) error {
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
 	}
-	return fi.Mode().Perm()
+	return os.WriteFile(path, body, mode)
 }
 
 // persistSecretBaselines stores placeholder Plan bytes so a later Prepare can
@@ -283,7 +328,7 @@ func persistSecretBaselines(p Prepared, plan adapter.NativeProjectionPlan) error
 		if !bytes.Contains(f.Content, []byte(adapter.SecretPlaceholderPrefix)) {
 			continue
 		}
-		dest := filepath.Join(p.Root, "secret-baseline", string(f.Class), f.RelPath)
+		dest := filepath.Join(secretBaselineDir(p.Root), string(f.Class), f.RelPath)
 		if err := os.MkdirAll(filepath.Dir(dest), runtimeDirMode); err != nil {
 			return err
 		}
@@ -292,50 +337,6 @@ func persistSecretBaselines(p Prepared, plan adapter.NativeProjectionPlan) error
 		}
 	}
 	return nil
-}
-
-func scrubSecretValues(dir string, values map[string]string) error {
-	return scrubSecretValuesExcept(dir, values, nil)
-}
-
-func scrubSecretValuesExcept(dir string, values map[string]string, skip map[string]bool) error {
-	if len(values) == 0 {
-		return nil
-	}
-	fi, err := os.Stat(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if !fi.IsDir() {
-		return nil
-	}
-	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return err
-		}
-		if skip[info.Name()] {
-			return nil
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		changed := false
-		for _, val := range values {
-			if len(val) < minSecretScrubLen || !bytes.Contains(body, []byte(val)) {
-				continue
-			}
-			body = bytes.ReplaceAll(body, []byte(val), nil)
-			changed = true
-		}
-		if !changed {
-			return nil
-		}
-		return os.WriteFile(path, body, info.Mode().Perm())
-	})
 }
 
 func mergeLaunchEnv(launch, bind map[string]string) map[string]string {
@@ -372,17 +373,48 @@ func expandLaunchArgs(p Prepared, args []string) []string {
 	}
 	out := make([]string, len(args))
 	for i, a := range args {
+		// Codex reads the value after -c as TOML. Every other argument is a
+		// plain string that no shell or parser touches.
+		if i > 0 && args[i-1] == "-c" {
+			out[i] = expandPaths(p, a, adapter.TOMLStringInterior)
+			continue
+		}
 		out[i] = expandTokens(p, a)
 	}
 	return out
 }
 
+// expandPaths replaces path tokens in one pass, so a path that happens to
+// contain token text is not expanded again. encode fits the value to the
+// surrounding syntax; nil inserts it unchanged.
+func expandPaths(p Prepared, s string, encode func(string) string) string {
+	values := map[string]string{
+		adapter.WorkspaceToken:   p.Workspace,
+		adapter.PrivateToken:     p.Private,
+		adapter.HomeToken:        p.Home,
+		adapter.AuthProfileToken: p.AuthProfile,
+		adapter.WorkingDirToken:  p.WorkingDir,
+		adapter.UserHomeToken:    p.UserHome,
+		adapter.RunIDToken:       p.RunID,
+	}
+	return adapter.ReplacePathTokens(s, func(token string, shell bool) (string, bool) {
+		value := values[token]
+		if token == adapter.UserHomeToken && value == "" {
+			// Keep the token visible instead of pointing at the root directory.
+			return "", false
+		}
+		if shell {
+			value = strings.ReplaceAll(value, "'", `'\''`)
+		}
+		if encode != nil {
+			value = encode(value)
+		}
+		return value, true
+	})
+}
+
 func expandTokens(p Prepared, s string) string {
-	s = strings.ReplaceAll(s, adapter.WorkspaceToken, p.Workspace)
-	s = strings.ReplaceAll(s, adapter.PrivateToken, p.Private)
-	s = strings.ReplaceAll(s, adapter.HomeToken, p.Home)
-	s = strings.ReplaceAll(s, adapter.AuthProfileToken, p.AuthProfile)
-	return s
+	return expandPaths(p, s, nil)
 }
 
 // expandWorkspaceInFiles rewrites path tokens in Plan files after materialize
@@ -390,10 +422,7 @@ func expandTokens(p Prepared, s string) string {
 // ApprovedWorkingDirectory. Plans keep the token; disk gets absolute paths.
 func expandWorkspaceInFiles(p Prepared, plan adapter.NativeProjectionPlan) error {
 	for _, f := range plan.Files {
-		if !bytes.Contains(f.Content, []byte(adapter.WorkspaceToken)) &&
-			!bytes.Contains(f.Content, []byte(adapter.PrivateToken)) &&
-			!bytes.Contains(f.Content, []byte(adapter.HomeToken)) &&
-			!bytes.Contains(f.Content, []byte(adapter.AuthProfileToken)) {
+		if !bytes.Contains(f.Content, []byte("$A2H_")) {
 			continue
 		}
 		root, err := rootFor(p, f.Class)
@@ -408,13 +437,45 @@ func expandWorkspaceInFiles(p Prepared, plan adapter.NativeProjectionPlan) error
 		if err != nil {
 			return err
 		}
-		body = bytes.ReplaceAll(body, []byte(adapter.WorkspaceToken), []byte(p.Workspace))
-		body = bytes.ReplaceAll(body, []byte(adapter.PrivateToken), []byte(p.Private))
-		body = bytes.ReplaceAll(body, []byte(adapter.HomeToken), []byte(p.Home))
-		body = bytes.ReplaceAll(body, []byte(adapter.AuthProfileToken), []byte(p.AuthProfile))
+		body = expandFilePaths(p, body, strings.HasSuffix(strings.ToLower(f.RelPath), ".toml"))
 		if err := os.WriteFile(dest, body, secretFileMode(f)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func expandFilePaths(p Prepared, body []byte, toml bool) []byte {
+	var encode func(string) string
+	if toml {
+		encode = adapter.TOMLStringInterior
+	} else if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid(body) {
+		// In valid JSON a token can only sit inside a string.
+		encode = jsonStringInterior
+	} else if head := adapter.FrontMatterLen(body); head > 0 {
+		return []byte(expandFrontMatter(p, string(body[:head])) + expandPaths(p, string(body[head:]), nil))
+	}
+	return []byte(expandPaths(p, string(body), encode))
+}
+
+// expandFrontMatter treats a value written as JSON like any other JSON, so a
+// path with a quote or backslash cannot break the role card.
+func expandFrontMatter(p Prepared, head string) string {
+	lines := strings.SplitAfter(head, "\n")
+	for i, line := range lines {
+		var encode func(string) string
+		if _, value, ok := strings.Cut(line, ": "); ok && strings.HasPrefix(value, "[") && json.Valid([]byte(value)) {
+			encode = jsonStringInterior
+		}
+		lines[i] = expandPaths(p, line, encode)
+	}
+	return strings.Join(lines, "")
+}
+
+func jsonStringInterior(s string) string {
+	raw, err := json.Marshal(s)
+	if err != nil || len(raw) < 2 {
+		return s
+	}
+	return string(raw[1 : len(raw)-1])
 }

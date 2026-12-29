@@ -53,7 +53,17 @@ func FSReadAllowed(run *space.ResolvedAgentRun) bool {
 	return fsScopeAllowsWorkingDir(run.Permissions.Filesystem.Read)
 }
 
+// SandboxReadOnly reports sandbox.mode read_only, required or not.
+func SandboxReadOnly(run *space.ResolvedAgentRun) bool {
+	return run != nil && run.Sandbox != nil && run.Sandbox.Mode != nil && *run.Sandbox.Mode == "read_only"
+}
+
+// FSWriteAllowed is the effective write answer for every Host: the stricter
+// of permissions.filesystem.write and sandbox.mode wins.
 func FSWriteAllowed(run *space.ResolvedAgentRun) bool {
+	if SandboxReadOnly(run) {
+		return false
+	}
 	if run == nil || run.Permissions == nil || run.Permissions.Filesystem == nil {
 		return true
 	}

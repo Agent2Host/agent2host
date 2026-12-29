@@ -58,8 +58,8 @@ func (s *Space) InjectRegistryWriteError(err error) {
 }
 
 // Register validates a Source tree, publishes the Artifact, then updates the
-// registry. Lock order: system → build/publish → registry write → re-read →
-// commit. Registry lock is not held during Artifact build.
+// registry. Lock order: system → build → registry lock → publish → registry
+// write. The registry lock is not held during Artifact build.
 func (s *Space) Register(sourceDir string) (*Report, error) {
 	provenance, err := registry.CanonicalSource(sourceDir)
 	if err != nil {
@@ -110,18 +110,21 @@ func (s *Space) Register(sourceDir string) (*Report, error) {
 		Revision: res.Revision,
 		Payload:  res.Payload,
 	}
-	if err := s.store.Publish(art); err != nil {
-		return nil, err
-	}
-
 	rec := registry.Record{
 		ActiveRevision: res.Revision,
 		Source:         provenance,
 		Version:        res.Version,
 		Agents:         append([]string(nil), res.AgentIDs...),
 	}
-	if err := s.registry.WithWrite(func(doc *registry.Document) error {
-		return registry.Put(doc, res.SystemID, rec)
+	// Hold the registry lock from Publish through the registry write so a
+	// concurrent Remove cannot GC this revision before it is referenced.
+	if err := s.registry.WithLock(func() error {
+		if err := s.store.Publish(art); err != nil {
+			return err
+		}
+		return s.registry.WriteLocked(func(doc *registry.Document) error {
+			return registry.Put(doc, res.SystemID, rec)
+		})
 	}); err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@
 //	claude/          Claude Code adapter
 //	codex/           Codex adapter
 //	kiro/            Kiro adapter
+//	antigravity/     Antigravity CLI adapter
 //	committed/       wires the Hosts this release ships
 //
 // Adding a Host

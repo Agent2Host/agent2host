@@ -57,6 +57,13 @@ func SystemLocalCommands(run *space.ResolvedAgentRun) map[string]bool {
 	for _, srv := range run.MCPServers {
 		mark(srv.Command, srv.Files)
 	}
+	for _, sk := range run.Skills {
+		for _, script := range sk.Scripts {
+			if script != "" {
+				out[strings.TrimPrefix(script, "./")] = true
+			}
+		}
+	}
 	if run.Hooks != nil {
 		for _, list := range []*[]decode.HookEntry{
 			run.Hooks.SessionStart, run.Hooks.BeforeToolCall,
@@ -83,8 +90,16 @@ func MarkExecutableFiles(files []ProjectionFile, run *space.ResolvedAgentRun) []
 		return files
 	}
 	for i, f := range files {
-		if cmds[strings.TrimPrefix(f.RelPath, "./")] {
+		rel := strings.TrimPrefix(f.RelPath, "./")
+		if cmds[rel] {
 			files[i].Executable = true
+			continue
+		}
+		for script := range cmds {
+			if strings.HasSuffix(rel, "/"+script) {
+				files[i].Executable = true
+				break
+			}
 		}
 	}
 	return files

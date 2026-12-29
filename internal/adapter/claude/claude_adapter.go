@@ -64,17 +64,16 @@ func (a *claudeCodeAdapter) Project(run *space.ResolvedAgentRun, probe adapter.P
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, adapter.ErrNilRun
 	}
 	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP("CLAUDE.md"), adapter.SkillDir(SkillsDirRel), adapter.DestProjection)
-	files = append(files, adapter.ProjectionFile{
-		RelPath:     AgentsDirRel + "/" + run.AgentID + ".md",
-		Class:       adapter.DestProjection,
-		Content:     adapter.AgentCard(run, false),
-		FromContent: run.AgentSpec,
-	})
 	lp := adapter.Launch(probe, "claude-code:--agent")
 	files, lp = projectClaude(run, report, files, lp, pctx)
-	lp.Secrets = adapter.SecretRefs(run)
+	files = adapter.AppendSessionFileHints(files, []string{"CLAUDE.md", AgentsDirRel + "/" + run.AgentID + ".md"}, run, report)
+	files = adapter.AppendProjectFolderNote(files, AgentsDirRel+"/"+run.AgentID+".md")
+	lp.Secrets = claudeSecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
-	np := adapter.NativeProjectionPlan{HostID: adapter.HostClaudeCode, Files: files}
+	np := adapter.NativeProjectionPlan{HostID: adapter.HostClaudeCode, Files: files, Layout: &adapter.DeliveryLayout{
+		SOPRel: AgentsDirRel + "/" + run.AgentID + ".md", SkillsDir: SkillsDirRel, HintsRel: AgentsDirRel + "/" + run.AgentID + ".md",
+		HooksRel: SettingsRel, MCPRel: MCPRel,
+	}}
 	intent := claudeIntent(run, probe)
 	if err := ReconcilePlans(run, intent, report, np, lp, pctx); err != nil {
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, err
@@ -87,7 +86,7 @@ func claudeProFile() adapter.Profile {
 		ActivationMode: "primary_native",
 		SOPSupport:     "mapped", SkillSupport: "mapped", ContextSupport: "mapped",
 		MCPSupport: "mapped", HookSupport: "mapped",
-		IsolationScope: "agent", IsolationEnforce: "host_enforced",
+		IsolationScope: "agent", IsolationEnforce: "agent2host_enforced",
 		MCPToolIsolationEnforce: "host_enforced",
 		ApprovalGate:            "equal", ApprovalEnforce: "host_enforced",
 		SandboxSupport: "mapped", SandboxEnforce: "host_enforced",

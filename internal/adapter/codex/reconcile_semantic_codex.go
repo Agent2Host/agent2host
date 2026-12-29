@@ -2,25 +2,53 @@ package codex
 
 import (
 	"fmt"
-	"github.com/agent2host/agent2host/internal/adapter"
 	"strings"
 
+	"github.com/agent2host/agent2host/internal/adapter"
+	"github.com/agent2host/agent2host/internal/compatibility"
 	"github.com/agent2host/agent2host/internal/space"
 )
 
-func reconcileSemanticCodex(run *space.ResolvedAgentRun, intent adapter.ControlIntent, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan) error {
-	if _, ok := lp.Env[EnvHome]; ok {
+func reconcileSemanticCodex(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) error {
+	if lp.Env[EnvUserHome] != SessionUserHomeToken() {
+		return fmt.Errorf("%w: Codex launch must set HOME to the per-run session home", adapter.ErrSemanticMismatch)
+	}
+	if lp.Env[EnvHome] != UserCodexHomeToken() {
+		return fmt.Errorf("%w: %s must stay on the user's Codex home", adapter.ErrSemanticMismatch, EnvHome)
+	}
+	if strings.Contains(lp.Env[EnvHome], adapter.PrivateToken) {
 		return fmt.Errorf("%w: %s must not redirect the user's Codex home", adapter.ErrSemanticMismatch, EnvHome)
 	}
-	for i, a := range lp.Args {
-		if a == "--add-dir" && i+1 < len(lp.Args) {
-			if strings.Contains(lp.Args[i+1], adapter.PrivateToken) {
-				return fmt.Errorf("%w: private assets must not appear in --add-dir", adapter.ErrSemanticMismatch)
+	if err := checkCodexAddDir(run, lp.Args); err != nil {
+		return err
+	}
+	rawCfg, _ := adapter.ProjectionContent(np, ConfigRel)
+	if strings.Contains(string(rawCfg), adapter.SecretPlaceholderPrefix) {
+		return fmt.Errorf("%w: Codex config must not carry secret placeholders or values", adapter.ErrSemanticMismatch)
+	}
+	if err := ValidateMCPArgs(lp.Args); err != nil {
+		return fmt.Errorf("%w: %v", adapter.ErrSemanticMismatch, err)
+	}
+	if len(rawCfg) > 0 {
+		overrides, err := CodexConfigCLIOverrides(rawCfg)
+		if err != nil {
+			return fmt.Errorf("%w: cannot rebuild Codex -c overrides: %v", adapter.ErrSemanticMismatch, err)
+		}
+		if _, err := adapter.CodexVerifiedLaunchOverrides(lp.Args, overrides); err != nil {
+			return fmt.Errorf("%w: Codex launch -c overrides do not match projected config", adapter.ErrSemanticMismatch)
+		}
+		for i := 0; i < len(lp.Args); i++ {
+			if lp.Args[i] != "-c" || i+1 >= len(lp.Args) {
+				continue
+			}
+			pair := lp.Args[i+1]
+			i++
+			if strings.Contains(pair, `.filesystem."`) {
+				return fmt.Errorf("%w: Codex filesystem -c keys must use an inline table", adapter.ErrSemanticMismatch)
 			}
 		}
 	}
-	rawCfg, _ := adapter.ProjectionContent(np, ConfigRel)
-	legacy := adapter.LaunchArgPresent(lp.Args, "--sandbox") || strings.Contains(string(rawCfg), "sandbox_mode")
+	legacy := strings.Contains(string(rawCfg), "sandbox_mode")
 	if intent.Has(adapter.ControlSandbox) && !legacy {
 		if adapter.LaunchArgPresent(lp.Args, "--sandbox") {
 			return fmt.Errorf("%w: --sandbox selects legacy sandbox_mode and ignores default_permissions", adapter.ErrSemanticMismatch)
@@ -41,7 +69,10 @@ func reconcileSemanticCodex(run *space.ResolvedAgentRun, intent adapter.ControlI
 			return fmt.Errorf("%w: missing %s", adapter.ErrSemanticMismatch, ConfigRel)
 		}
 		if run != nil {
-			if err := checkCodexProjectedConfig(run, raw); err != nil {
+			if err := checkCodexProjectedConfig(run, raw, pctx); err != nil {
+				return err
+			}
+			if err := checkCodexSessionScope(run, report, raw, pctx); err != nil {
 				return err
 			}
 		}
@@ -49,7 +80,37 @@ func reconcileSemanticCodex(run *space.ResolvedAgentRun, intent adapter.ControlI
 	return nil
 }
 
-func checkCodexProjectedConfig(run *space.ResolvedAgentRun, raw []byte) error {
+func checkCodexAddDir(run *space.ResolvedAgentRun, args []string) error {
+	count := 0
+	value := ""
+	for i, a := range args {
+		if a == "--add-dir" || a == "-add-dir" || strings.HasPrefix(a, "--add-dir=") || strings.HasPrefix(a, "-add-dir=") {
+			count++
+			if a == "--add-dir" || a == "-add-dir" {
+				if i+1 < len(args) {
+					value = args[i+1]
+				}
+			} else if _, v, ok := strings.Cut(a, "="); ok {
+				value = v
+			}
+			if strings.Contains(value, adapter.PrivateToken) {
+				return fmt.Errorf("%w: private assets must not appear in --add-dir", adapter.ErrSemanticMismatch)
+			}
+		}
+	}
+	if !codexLaunchAllowsAddDir(run) {
+		if count != 0 {
+			return fmt.Errorf("%w: --add-dir is not allowed when Codex write permission is denied", adapter.ErrSemanticMismatch)
+		}
+		return nil
+	}
+	if count != 1 || value != adapter.WorkingDirToken {
+		return fmt.Errorf("%w: writable Codex launch must pass --add-dir %s exactly once", adapter.ErrSemanticMismatch, adapter.WorkingDirToken)
+	}
+	return nil
+}
+
+func checkCodexProjectedConfig(run *space.ResolvedAgentRun, raw []byte, pctx adapter.ProjectionContext) error {
 	doc, err := adapter.ParseTOMLMap(raw)
 	if err != nil {
 		return fmt.Errorf("%w: invalid config.toml: %v", adapter.ErrSemanticMismatch, err)
@@ -71,11 +132,6 @@ func checkCodexProjectedConfig(run *space.ResolvedAgentRun, raw []byte) error {
 	if !ok || gotApproval != ApprovalFlag(run) {
 		return fmt.Errorf("%w: config approval_policy mismatch", adapter.ErrSemanticMismatch)
 	}
-	if features, ok := adapter.TOMLTable(doc, "features"); ok {
-		if apps, has := adapter.TOMLBool(features, "apps"); has && !apps {
-			return fmt.Errorf("%w: config must not disable native Codex apps", adapter.ErrSemanticMismatch)
-		}
-	}
 	perms, ok := adapter.TOMLTable(doc, "permissions")
 	if !ok {
 		return fmt.Errorf("%w: config missing permissions table", adapter.ErrSemanticMismatch)
@@ -92,6 +148,11 @@ func checkCodexProjectedConfig(run *space.ResolvedAgentRun, raw []byte) error {
 	if !ok || ws != codexWorkspaceFSAccess(run) {
 		return fmt.Errorf("%w: config workspace filesystem access mismatch", adapter.ErrSemanticMismatch)
 	}
+	for _, path := range codexDeniedPaths(pctx) {
+		if got, ok := adapter.TOMLString(fs, path); !ok || got != "deny" {
+			return fmt.Errorf("%w: config must deny the user's SSH folder", adapter.ErrSemanticMismatch)
+		}
+	}
 	if root, ok := adapter.TOMLString(fs, ":root"); ok && root == "deny" {
 		return fmt.Errorf("%w: config must not deny :root (blocks Codex TUI bootstrap)", adapter.ErrSemanticMismatch)
 	}
@@ -104,6 +165,45 @@ func checkCodexProjectedConfig(run *space.ResolvedAgentRun, raw []byte) error {
 		if !ok || enabled {
 			return fmt.Errorf("%w: config network must be disabled", adapter.ErrSemanticMismatch)
 		}
+	}
+	return nil
+}
+
+// checkCodexSessionScope requires the config to turn off everything the Agent
+// did not declare, and never to record hook trust.
+func checkCodexSessionScope(run *space.ResolvedAgentRun, report compatibility.Report, raw []byte, pctx adapter.ProjectionContext) error {
+	doc, err := adapter.ParseTOMLMap(raw)
+	if err != nil {
+		return fmt.Errorf("%w: invalid config.toml: %v", adapter.ErrSemanticMismatch, err)
+	}
+	features, _ := adapter.TOMLTable(doc, "features")
+	for _, name := range adapter.CodexSessionFeatures {
+		if on, ok := adapter.TOMLBool(features, name); !ok || on {
+			return fmt.Errorf("%w: config must turn off %s for the session", adapter.ErrSemanticMismatch, name)
+		}
+	}
+	servers, _ := adapter.TOMLTable(doc, "mcp_servers")
+	want := append(append([]string{}, pctx.ForeignMCPServers...), adapter.IncludedMCPServerIDs(run, report)...)
+	if len(servers) != len(want) {
+		return fmt.Errorf("%w: config lists %d tool servers, want %d", adapter.ErrSemanticMismatch, len(servers), len(want))
+	}
+	for _, name := range pctx.ForeignMCPServers {
+		entry, _ := adapter.TOMLTable(servers, name)
+		if on, ok := adapter.TOMLBool(entry, "enabled"); !ok || on {
+			return fmt.Errorf("%w: config must turn off the tool server %s", adapter.ErrSemanticMismatch, name)
+		}
+	}
+	for _, name := range adapter.IncludedMCPServerIDs(run, report) {
+		entry, _ := adapter.TOMLTable(servers, name)
+		tools, _ := entry["enabled_tools"].([]any)
+		mode, has := entry["default_tools_approval_mode"]
+		if has != (len(tools) > 0) || has && mode != "approve" {
+			return fmt.Errorf("%w: tool server %s must allow exactly its declared tools", adapter.ErrSemanticMismatch, name)
+		}
+	}
+	hooks, _ := adapter.TOMLTable(doc, "hooks")
+	if _, has := hooks["state"]; has {
+		return fmt.Errorf("%w: config must not record hook trust", adapter.ErrSemanticMismatch)
 	}
 	return nil
 }

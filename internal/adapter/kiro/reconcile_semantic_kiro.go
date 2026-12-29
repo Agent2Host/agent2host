@@ -3,6 +3,7 @@ package kiro
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/compatibility"
@@ -13,8 +14,8 @@ func reconcileSemanticKiro(run *space.ResolvedAgentRun, intent adapter.ControlIn
 	if run == nil {
 		return fmt.Errorf("%w: nil run", adapter.ErrSemanticMismatch)
 	}
-	if _, ok := lp.Env[EnvHome]; ok {
-		return fmt.Errorf("%w: %s must not redirect the user's Kiro home", adapter.ErrSemanticMismatch, EnvHome)
+	if got := lp.Env[EnvHome]; got != SessionHomeToken() {
+		return fmt.Errorf("%w: %s must be the per-run session home %s", adapter.ErrSemanticMismatch, EnvHome, SessionHomeToken())
 	}
 	if adapter.LaunchArgPresent(lp.Args, "--agent") {
 		if agent, ok := adapter.LaunchArgValue(lp.Args, "--agent"); !ok || agent != run.AgentID {
@@ -36,15 +37,42 @@ func reconcileSemanticKiro(run *space.ResolvedAgentRun, intent adapter.ControlIn
 				return err
 			}
 		}
+		_, hasV3 := doc["permissions"]
+		if intent.Has(adapter.ControlSandbox) && !hasV3 {
+			return fmt.Errorf("%w: kiro V3 agent is missing permissions", adapter.ErrSemanticMismatch)
+		}
 		if intent.Has(adapter.ControlApprovals) {
-			if _, hasV3 := doc["permissions"]; hasV3 {
+			if hasV3 {
 				if err := reconcileKiroPermissions(run, report, doc); err != nil {
 					return err
 				}
-			} else if err := reconcileKiroToolsSettings(run, doc); err != nil {
-				return err
+			} else {
+				if err := reconcileKiroToolsSettings(run, doc); err != nil {
+					return err
+				}
+				if !adapter.StringSetEqual(stringSliceField(doc, "allowedTools"), kiroAllowedTools(run, report)) {
+					return fmt.Errorf("%w: kiro allowedTools do not match approval synthesis", adapter.ErrSemanticMismatch)
+				}
 			}
 		}
+	}
+	if intent.Has(adapter.ControlSandbox) {
+		return reconcileKiroSandbox(run, np)
+	}
+	return nil
+}
+
+func reconcileKiroSandbox(run *space.ResolvedAgentRun, np adapter.NativeProjectionPlan) error {
+	raw, ok := adapter.ProjectionContent(np, SandboxRel)
+	if !ok {
+		return fmt.Errorf("%w: missing %s", adapter.ErrSemanticMismatch, SandboxRel)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return fmt.Errorf("%w: invalid %s: %v", adapter.ErrSemanticMismatch, SandboxRel, err)
+	}
+	if !reflect.DeepEqual(got, kiroSandboxDoc(run)) {
+		return fmt.Errorf("%w: %s does not match the declared sandbox", adapter.ErrSemanticMismatch, SandboxRel)
 	}
 	return nil
 }
@@ -84,6 +112,19 @@ func reconcileKiroToolsSettings(run *space.ResolvedAgentRun, doc map[string]any)
 	}
 	if string(gotRaw) != string(want) {
 		return fmt.Errorf("%w: kiro toolsSettings do not match approval synthesis", adapter.ErrSemanticMismatch)
+	}
+	// Writes in the project run without asking only while the guard is there.
+	guard, wantGuard := kiroGuardHook(run)
+	events, _ := doc["hooks"].(map[string]any)
+	list, _ := events["preToolUse"].([]any)
+	found := 0
+	for _, entry := range list {
+		if reflect.DeepEqual(entry, guard) {
+			found++
+		}
+	}
+	if wantGuard && found != 1 {
+		return fmt.Errorf("%w: kiro agent must carry the write guard once", adapter.ErrSemanticMismatch)
 	}
 	return nil
 }

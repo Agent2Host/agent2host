@@ -35,8 +35,9 @@ type Prepared struct {
 	WorkingDir  string
 	AuthProfile string // stable Auth Profile dir; set at Execute from adapter declaration
 	HostID      string
-	NativeHome  string
-	nativeFiles []nativeHomeBackup
+	AgentID     string
+	SkillIDs    []string
+	UserHome    string
 	Recover     RecoverReport
 }
 
@@ -66,9 +67,10 @@ func PrepareContext(home, workingDir string, kind ContextKind) (adapter.Projecti
 	return p.ProjectionContext(), RunReservation{prepared: p}, nil
 }
 
-// BeginRun creates the reserved run directory, writes recovery state, and
-// takes the live lock immediately so a concurrent RecoverLeftovers will not
-// treat this run as leftover. The caller must Finalize or quarantine this run.
+// BeginRun creates the reserved run directory. The live lock is the first file
+// in it and the begun mark is the last, so a concurrent RecoverLeftovers can
+// tell a starting run from a leftover. The caller must Execute or
+// FinalizeAbandoned this run.
 func BeginRun(res RunReservation) (Prepared, error) {
 	p := res.prepared
 	if p.RunID == "" || p.Root == "" {
@@ -79,29 +81,23 @@ func BeginRun(res RunReservation) (Prepared, error) {
 		return Prepared{}, err
 	}
 	p.Recover = rep
-	created := false
-	defer func() {
-		if !created && p.Root != "" {
-			_ = os.RemoveAll(p.Root)
-		}
-	}()
-	if err := os.MkdirAll(p.Projection, runtimeDirMode); err != nil {
+	if err := createRunDirs(p); err != nil {
+		_ = os.RemoveAll(p.Root)
 		return Prepared{}, err
 	}
-	if err := os.MkdirAll(p.Workspace, runtimeDirMode); err != nil {
-		return Prepared{}, err
-	}
-	if err := os.MkdirAll(p.Private, runtimeDirMode); err != nil {
-		return Prepared{}, err
-	}
-	if err := markBegun(p.Root); err != nil {
-		return Prepared{}, err
-	}
-	if err := writeLiveLock(p); err != nil {
-		return Prepared{}, err
-	}
-	created = true
 	return p, nil
+}
+
+func createRunDirs(p Prepared) error {
+	if err := writeLiveLock(p); err != nil {
+		return err
+	}
+	for _, dir := range []string{p.Projection, p.Workspace, p.Private} {
+		if err := os.MkdirAll(dir, runtimeDirMode); err != nil {
+			return err
+		}
+	}
+	return markBegun(p.Root)
 }
 
 // Prepare allocates a durable run directory. Tests and Execute helpers use

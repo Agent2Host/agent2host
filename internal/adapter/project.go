@@ -1,7 +1,9 @@
 package adapter
 
 import (
+	"bytes"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
@@ -48,27 +50,33 @@ func CopyContent(run *space.ResolvedAgentRun, key string) []byte {
 	return append([]byte(nil), run.Content[key]...)
 }
 
-func SecretRefs(run *space.ResolvedAgentRun) []SecretRef {
+func SecretRefs(run *space.ResolvedAgentRun, report compatibility.Report) []SecretRef {
 	var out []SecretRef
 	for _, b := range run.Environment {
 		out = append(out, SecretRef{Name: b.ValueFrom.Environment, Consumer: "/environment", Required: reqBool(b.Required, true)})
 	}
-	for _, sid := range SortedMCPServerIDs(run) {
+	for _, sid := range IncludedMCPServerIDs(run, report) {
 		for _, b := range run.MCPServers[sid].Environment {
 			out = append(out, SecretRef{Name: b.ValueFrom.Environment, Consumer: "/mcp_servers/" + sid, Required: reqBool(b.Required, true)})
 		}
 	}
 	if run.Hooks != nil {
+		keep := IncludedHooks(report)
+		evalHooks := len(report.Capabilities.Hooks.Items) > 0
 		add := func(prefix string, entries *[]decode.HookEntry) {
 			if entries == nil {
 				return
 			}
 			for i, h := range *entries {
+				ref := fmt.Sprintf("%s/%d", prefix, i)
+				if evalHooks && !keep[ref] {
+					continue
+				}
 				if h.Environment == nil {
 					continue
 				}
 				for _, b := range *h.Environment {
-					out = append(out, SecretRef{Name: b.ValueFrom.Environment, Consumer: fmt.Sprintf("%s/%d", prefix, i), Required: reqBool(b.Required, true)})
+					out = append(out, SecretRef{Name: b.ValueFrom.Environment, Consumer: ref, Required: reqBool(b.Required, true)})
 				}
 			}
 		}
@@ -112,6 +120,39 @@ func skillDoc(run *space.ResolvedAgentRun, id string) []byte {
 		}
 	}
 	return withYAMLFrontmatter(id, "", []byte("# "+id+"\n"))
+}
+
+// appendAttachmentList names the attached files by absolute path. A Skill body
+// may not mention them, and a session whose cwd is the project can look for a
+// relative path in the wrong folder.
+func appendAttachmentList(body []byte, skillDir string, members []string) []byte {
+	if len(members) == 0 {
+		return body
+	}
+	var b strings.Builder
+	b.Write(bytes.TrimRight(body, "\n"))
+	b.WriteString("\n\nFiles attached to this Skill:\n\n")
+	for _, member := range members {
+		b.WriteString("- ")
+		b.WriteString(path.Join(skillDir, member))
+		b.WriteByte('\n')
+	}
+	return []byte(b.String())
+}
+
+// KiroSessionHomeRel is the per-run KIRO_HOME under the run-private directory.
+const KiroSessionHomeRel = "kiro-home"
+
+// classToken is the path token for the root of a destination class.
+func classToken(class DestinationClass) string {
+	switch class {
+	case DestHostPrivate:
+		return PrivateToken
+	case DestNativeHome:
+		return PrivateToken + "/" + KiroSessionHomeRel
+	default:
+		return WorkspaceToken
+	}
 }
 
 func DisplayName(run *space.ResolvedAgentRun) string {
@@ -194,6 +235,19 @@ func withYAMLFrontmatter(name, description string, body []byte) []byte {
 	return []byte(b.String())
 }
 
+// FrontMatterLen returns how many bytes the leading "---" block takes up, or 0
+// when there is none.
+func FrontMatterLen(body []byte) int {
+	const mark = "---\n"
+	if !strings.HasPrefix(string(body), mark) {
+		return 0
+	}
+	if i := strings.Index(string(body), "\n"+mark); i >= 0 {
+		return i + 1 + len(mark)
+	}
+	return 0
+}
+
 func hasYAMLFrontmatter(body []byte) bool {
 	s := strings.TrimPrefix(string(body), "\ufeff")
 	if !strings.HasPrefix(s, "---\n") && !strings.HasPrefix(s, "---\r\n") {
@@ -254,21 +308,117 @@ func ProjectSOPAndSkills(run *space.ResolvedAgentRun, report compatibility.Repor
 		if !keep[sk.ID] {
 			continue
 		}
+		skillMD := skillRel(sk.ID)
 		files = append(files, ProjectionFile{
-			RelPath:     skillRel(sk.ID),
+			RelPath:     skillMD,
 			Class:       skillClass,
-			Content:     skillDoc(run, sk.ID),
+			Content:     appendAttachmentList(skillDoc(run, sk.ID), classToken(skillClass)+"/"+path.Dir(skillMD), skillCollateral(sk)),
 			FromContent: sk.Document,
 		})
+		for _, member := range skillCollateral(sk) {
+			rel, err := SkillMemberRel(skillMD, member)
+			if err != nil {
+				continue
+			}
+			f := File(rel, run, member, nil)
+			f.Class = skillClass
+			files = append(files, f)
+		}
 	}
 	ctxKeep := IncludedContexts(report)
 	ctxPaths := make([]string, 0, len(ctxKeep))
-	for path := range ctxKeep {
-		ctxPaths = append(ctxPaths, path)
+	for ctx := range ctxKeep {
+		ctxPaths = append(ctxPaths, ctx)
 	}
 	sort.Strings(ctxPaths)
-	for _, path := range ctxPaths {
-		files = append(files, File(path, run, path, nil))
+	for _, ctx := range ctxPaths {
+		files = append(files, File(ctx, run, ctx, nil))
+	}
+	files = append(files, projectOutputSchema(run, report)...)
+	return files
+}
+
+func projectOutputSchema(run *space.ResolvedAgentRun, report compatibility.Report) []ProjectionFile {
+	schema := includedOutputSchema(run, report)
+	if schema == "" {
+		return nil
+	}
+	return []ProjectionFile{File(schema, run, schema, nil)}
+}
+
+// SessionFileHints names delivered Context and output-schema files so a Host
+// whose cwd is the project can still find workspace copies. on_demand remains
+// the declared loading mode; Agent2Host delivers the files and does not claim
+// the Host delays loading. Output schema text is a format requirement, not
+// Host-enforced validation.
+func SessionFileHints(run *space.ResolvedAgentRun, report compatibility.Report) string {
+	if run == nil {
+		return ""
+	}
+	var b strings.Builder
+	keep := IncludedContexts(report)
+	evalCtx := len(report.Capabilities.Context.Items) > 0
+	var ctxPaths []string
+	for _, ctx := range run.Contexts {
+		if ctx.Path == "" {
+			continue
+		}
+		if evalCtx && !keep[ctx.Path] {
+			continue
+		}
+		ctxPaths = append(ctxPaths, ctx.Path)
+	}
+	sort.Strings(ctxPaths)
+	if len(ctxPaths) > 0 {
+		b.WriteString("\n\nReference files for this agent are stored outside the project folder. Read them when the task needs them:\n")
+		for _, p := range ctxPaths {
+			b.WriteString("- ")
+			b.WriteString(WorkspaceToken)
+			b.WriteByte('/')
+			b.WriteString(p)
+			b.WriteByte('\n')
+		}
+	}
+	if schema := includedOutputSchema(run, report); schema != "" {
+		b.WriteString("\nOutput format: follow the JSON Schema at ")
+		b.WriteString(WorkspaceToken)
+		b.WriteByte('/')
+		b.WriteString(schema)
+		b.WriteString(".\n")
+	}
+	return b.String()
+}
+
+// AppendSessionFileHints adds workspace path hints to the named SOP files.
+func AppendSessionFileHints(files []ProjectionFile, rels []string, run *space.ResolvedAgentRun, report compatibility.Report) []ProjectionFile {
+	hints := SessionFileHints(run, report)
+	if hints == "" {
+		return files
+	}
+	want := map[string]bool{}
+	for _, rel := range rels {
+		want[rel] = true
+	}
+	for i, f := range files {
+		if !want[f.RelPath] {
+			continue
+		}
+		body := strings.TrimRight(string(f.Content), "\n")
+		files[i].Content = []byte(body + hints)
+	}
+	return files
+}
+
+// AppendProjectFolderNote tells a session that sees both the project and the
+// run folder which one to work in. The run folder is deleted at the end, so a
+// result written there is lost.
+func AppendProjectFolderNote(files []ProjectionFile, rel string) []ProjectionFile {
+	for i, f := range files {
+		if f.RelPath == rel {
+			body := strings.TrimRight(string(f.Content), "\n")
+			files[i].Content = []byte(body + "\n\nThe project folder is " + WorkingDirToken + ". Create and change files there. " +
+				WorkspaceToken + " only holds reference files for this session and is deleted when the session ends.\n")
+		}
 	}
 	return files
 }

@@ -54,6 +54,17 @@ func (a *codexAdapter) Assess(run *space.ResolvedAgentRun, probe adapter.ProbeRe
 	return assess, intent, nil
 }
 
+func codexSecretRefs(run *space.ResolvedAgentRun, report compatibility.Report) []adapter.SecretRef {
+	refs := adapter.SecretRefs(run, report)
+	for i := range refs {
+		// Codex hands its own process environment to MCP env_vars and hooks.
+		if !adapter.HostProcessConsumer(refs[i].Consumer) {
+			refs[i].DeliverProcessEnv = true
+		}
+	}
+	return refs
+}
+
 func (a *codexAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeResult, report compatibility.Report, pctx adapter.ProjectionContext) (adapter.NativeProjectionPlan, adapter.LaunchPlan, error) {
 	if err := adapter.RefuseIfNeeded(report); err != nil {
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, err
@@ -61,13 +72,19 @@ func (a *codexAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeR
 	if run == nil {
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, adapter.ErrNilRun
 	}
-	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP("AGENTS.md"), adapter.SkillDir(SkillsDirRel), adapter.DestNativeHome)
+	files := adapter.ProjectSOPAndSkills(run, report, adapter.PrefixedSOP("AGENTS.md"), adapter.SkillDir(SkillsDirRel), adapter.DestHostPrivate)
 	files = adapter.BannerSOPFiles(files, "AGENTS.md", run)
+	files = adapter.AppendSessionFileHints(files, []string{"AGENTS.md"}, run, report)
 	lp := adapter.Launch(probe, "codex:AGENTS.md")
-	files, lp = projectCodex(run, report, files, lp, probe.Capabilities.Dialect)
-	lp.Secrets = adapter.SecretRefs(run)
+	files, lp, err := projectCodex(run, report, files, lp, probe.Capabilities.Dialect, pctx)
+	if err != nil {
+		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, err
+	}
+	lp.Secrets = codexSecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
-	np := adapter.NativeProjectionPlan{HostID: adapter.HostCodex, Files: files}
+	np := adapter.NativeProjectionPlan{HostID: adapter.HostCodex, Files: files, Layout: &adapter.DeliveryLayout{
+		SOPRel: ConfigRel, SkillsDir: SkillsDirRel, HintsRel: ConfigRel, HooksRel: ConfigRel, MCPRel: ConfigRel,
+	}}
 	intent := Intent(run, probe)
 	if err := ReconcilePlans(run, intent, report, np, lp, pctx); err != nil {
 		return adapter.NativeProjectionPlan{}, adapter.LaunchPlan{}, err
@@ -80,7 +97,9 @@ func codexProFile() adapter.Profile {
 		ActivationMode: "primary_mapped",
 		SOPSupport:     "mapped", SkillSupport: "mapped", ContextSupport: "mapped",
 		MCPSupport: "mapped", HookSupport: "approximate",
-		IsolationScope: "agent", IsolationEnforce: "host_enforced",
+		IsolationScope: "agent", IsolationEnforce: "agent2host_enforced",
+		// Undeclared servers are turned off for the session, and the final
+		// list is read back from Codex before launch.
 		MCPToolIsolationEnforce: "host_enforced",
 		ApprovalGate:            "equal", ApprovalEnforce: "host_enforced",
 		SandboxSupport: "mapped", SandboxEnforce: "host_enforced",
@@ -125,6 +144,6 @@ func codexSecurityPolicy(run *space.ResolvedAgentRun, probe adapter.ProbeResult,
 }
 
 // Semantic only. Do not call reconcilePlansCommon here — Evaluation.Project owns that.
-func ReconcilePlans(run *space.ResolvedAgentRun, intent adapter.ControlIntent, _ compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, _ adapter.ProjectionContext) error {
-	return reconcileSemanticCodex(run, intent, np, lp)
+func ReconcilePlans(run *space.ResolvedAgentRun, intent adapter.ControlIntent, report compatibility.Report, np adapter.NativeProjectionPlan, lp adapter.LaunchPlan, pctx adapter.ProjectionContext) error {
+	return reconcileSemanticCodex(run, intent, report, np, lp, pctx)
 }

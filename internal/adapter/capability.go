@@ -1,12 +1,9 @@
 package adapter
 
 import (
-	"bytes"
-	"context"
 	"os/exec"
 	"sort"
 	"strings"
-	"time"
 )
 
 // HelpFunc reads Host help text from an executable. Tests inject a fake.
@@ -118,11 +115,13 @@ func requiredCapabilityIDs(hostID string) []string {
 func requiredFlags(hostID string) []string {
 	switch hostID {
 	case HostClaudeCode:
-		return []string{"--agent", "--settings", "--setting-sources", "--add-dir", "--disallowedTools", "--mcp-config", "--strict-mcp-config"}
+		return []string{"--agent", "--settings", "--add-dir", "--disallowedTools", "--mcp-config", "--strict-mcp-config"}
 	case HostCodex:
 		return []string{"--ask-for-approval", "--add-dir"}
 	case HostKiro:
 		return []string{"--agent"}
+	case HostAntigravityCLI:
+		return []string{"--agent", "--settings", "--add-dir", "--sandbox", "--mode", "--no-server"}
 	default:
 		return nil
 	}
@@ -198,16 +197,10 @@ func defaultHelp(exe string) (string, error) {
 }
 
 func runHelp(exe string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	text := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	res := runBounded(boundedCommand{Exe: exe, Args: args, Env: checkProcessEnv()})
+	text := strings.TrimSpace(res.Stdout + "\n" + res.Stderr)
 	if text != "" {
 		return text, nil
 	}
-	return "", err
+	return "", res.Err
 }

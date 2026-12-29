@@ -9,7 +9,6 @@ func TestDiscoverCapabilitiesFromHelp(t *testing.T) {
 	help := `
   --agent <agent>
   --settings <file>
-  --setting-sources <sources>
   --add-dir <directories>
   --allowed-tools <tools>
   --disallowed-tools <tools>
@@ -30,8 +29,7 @@ func TestDiscoverCapabilitiesMissingFlag(t *testing.T) {
 	if got.Satisfied() {
 		t.Fatal("missing flags must not satisfy")
 	}
-	if !strings.Contains(strings.Join(got.Missing, ","), "flag:--settings") &&
-		!strings.Contains(strings.Join(got.Missing, ","), "flag:--setting-sources") {
+	if !strings.Contains(strings.Join(got.Missing, ","), "flag:--strict-mcp-config") {
 		t.Fatalf("missing %v", got.Missing)
 	}
 }
@@ -50,6 +48,21 @@ func TestDiscoverCapabilitiesCodexPrefersPermissionProfile(t *testing.T) {
 	got := snapshotFromHelp(HostCodex, "0.149.1", "--sandbox --ask-for-approval --add-dir --disable")
 	if !got.Satisfied() || got.Dialect != DialectCodexPermissionProfile {
 		t.Fatalf("permission profile should win when both writings exist: %+v", got)
+	}
+}
+
+func TestDiscoverCapabilitiesAntigravityFlags(t *testing.T) {
+	help := `
+  --agent
+  --settings
+  --add-dir
+  --sandbox
+  --mode
+  --no-server
+`
+	got := snapshotFromHelp(HostAntigravityCLI, "1.6.1", help)
+	if !got.Satisfied() || got.Dialect != DialectAntigravitySettings {
+		t.Fatalf("antigravity help should satisfy current dialect: %+v", got)
 	}
 }
 
@@ -87,6 +100,7 @@ func TestLiveInstalledHostsSelectKnownFormats(t *testing.T) {
 		{HostClaudeCode, "claude", DialectClaudeSettings},
 		{HostCodex, "codex", DialectCodexPermissionProfile},
 		{HostKiro, "kiro-cli", DialectKiroAgentJSONV2},
+		{HostAntigravityCLI, "agy", DialectAntigravitySettings},
 	}
 	for _, tc := range cases {
 		probe, err := ProbeBinary(tc.host, tc.bin, nil, nil)

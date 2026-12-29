@@ -8,12 +8,32 @@ import (
 var verifiedHostVersions = map[string][]string{
 	HostClaudeCode: {"2.1."},
 	HostKiro:       {"2.20.", "2.21."},
-	HostCodex:      {"0.149."},
+	HostCodex:      {"0.149.", "0.180."},
+	// Antigravity CLI has no historically verified family. Admission still
+	// depends on discovered launch capabilities.
 }
 
 // HostVersionVerified reports whether a probed version string matches a verified prefix.
 // Versions ending in "-test" are accepted for unit tests. "unknown" and missing Host
 // entries are not verified.
+// HostVersionFamily returns the historically verified version prefixes for a Host.
+func HostVersionFamily(hostID string) []string {
+	return append([]string(nil), verifiedHostVersions[hostID]...)
+}
+
+// HostVersionUnverifiedReason explains why a probed version is outside the
+// historically verified family. Empty means the version is verified or unknown.
+func HostVersionUnverifiedReason(hostID, version string) string {
+	if version == "" || version == "unknown" || HostVersionVerified(hostID, version) {
+		return ""
+	}
+	family := HostVersionFamily(hostID)
+	if len(family) == 0 {
+		return "this Host has no historically verified version family; launch still depends on discovered capabilities"
+	}
+	return "historically verified family is " + strings.Join(family, ", ") + "; launch still depends on discovered capabilities"
+}
+
 func HostVersionVerified(hostID, version string) bool {
 	v := normalizeHostVersion(version)
 	if v == "" || v == "unknown" {

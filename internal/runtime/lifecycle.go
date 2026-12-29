@@ -18,7 +18,6 @@ const (
 	recordsDirName    = "records"
 	quarantineDirName = "quarantine"
 	recoveredMarkName = "recovered"
-	finalizedMarkName = "finalized"
 	begunMarkName     = "begun"
 
 	recordRetainDays  = 30
@@ -107,7 +106,12 @@ func quarantineRun(p Prepared) error {
 	return os.Rename(p.Root, dest)
 }
 
-// RecoverLeftovers restores crash leftovers or moves failed recovery to
+// startGrace is how long a run directory without a begun mark counts as a run
+// that is still starting.
+const startGrace = time.Minute
+
+// RecoverLeftovers deletes crash leftovers, after it restores files that may
+// still hold a secret. It moves a run it cannot recover to
 // quarantine. A missing secret baseline may be deleted; any other inspect
 // error is isolated, not treated as "no baseline".
 func RecoverLeftovers(home string) (RecoverReport, error) {
@@ -124,7 +128,9 @@ func RecoverLeftovers(home string) (RecoverReport, error) {
 			continue
 		}
 		root := filepath.Join(runsDir(home), e.Name())
-		if runIsLive(root) {
+		// Check the start state before the lock: BeginRun writes the lock
+		// first, so a begun run without a live lock is a real leftover.
+		if runIsStarting(root) || runIsLive(root) {
 			continue
 		}
 		p := Prepared{
@@ -134,43 +140,51 @@ func RecoverLeftovers(home string) (RecoverReport, error) {
 			Workspace: filepath.Join(root, "workspace"),
 			Private:   filepath.Join(root, "private"),
 		}
-		base := filepath.Join(root, "secret-baseline")
-		_, baseErr := os.Stat(base)
-		if baseErr == nil {
-			if err := restoreRunBaselines(p, base); err != nil {
-				if qerr := quarantineAfterRun(p); qerr != nil {
-					return rep, fmt.Errorf("%w: %v", ErrQuarantine, qerr)
-				}
-				rep.Quarantined = append(rep.Quarantined, e.Name())
-				continue
-			}
-			if err := markRecovered(root); err != nil {
-				if qerr := quarantineAfterRun(p); qerr != nil {
-					return rep, fmt.Errorf("%w: %v", ErrQuarantine, qerr)
-				}
-				rep.Quarantined = append(rep.Quarantined, e.Name())
-				continue
-			}
+		if err := recoverLeftover(p); err == nil {
 			rep.Recovered = append(rep.Recovered, e.Name())
 			continue
 		}
-		if !os.IsNotExist(baseErr) {
-			if qerr := quarantineAfterRun(p); qerr != nil {
-				return rep, fmt.Errorf("%w: %v", ErrQuarantine, qerr)
-			}
-			rep.Quarantined = append(rep.Quarantined, e.Name())
+		if _, err := os.Lstat(root); os.IsNotExist(err) {
+			// Its own process or another recovery finished the cleanup first.
 			continue
 		}
-		if err := deleteRunWorkspace(p); err != nil {
-			if qerr := quarantineAfterRun(p); qerr != nil {
-				return rep, fmt.Errorf("%w: %v", ErrQuarantine, qerr)
+		if qerr := quarantineAfterRun(p); qerr != nil {
+			if _, err := os.Lstat(root); os.IsNotExist(err) {
+				continue
 			}
-			rep.Quarantined = append(rep.Quarantined, e.Name())
-			continue
+			return rep, fmt.Errorf("%w: %v", ErrQuarantine, qerr)
 		}
-		rep.Recovered = append(rep.Recovered, e.Name())
+		rep.Quarantined = append(rep.Quarantined, e.Name())
 	}
 	return rep, nil
+}
+
+func recoverLeftover(p Prepared) error {
+	base := secretBaselineDir(p.Root)
+	if _, err := os.Stat(base); err != nil {
+		if os.IsNotExist(err) {
+			return deleteRunWorkspace(p)
+		}
+		return err
+	}
+	if err := restoreRunBaselines(p, base); err != nil {
+		return err
+	}
+	// The restored files hold no secret any more. If the delete fails, the
+	// caller can safely set the directory aside.
+	return deleteRunWorkspace(p)
+}
+
+func runIsStarting(root string) bool {
+	if runHasMark(root, begunMarkName) {
+		return false
+	}
+	fi, err := os.Stat(root)
+	return err == nil && time.Since(fi.ModTime()) < startGrace
+}
+
+func secretBaselineDir(root string) string {
+	return filepath.Join(root, "secret-baseline")
 }
 
 func restoreRunBaselines(p Prepared, base string) error {
@@ -194,7 +208,7 @@ func restoreRunBaselines(p Prepared, base string) error {
 		}
 		destRoot, err := rootFor(p, class)
 		if err != nil {
-			if class == adapter.DestAuthProfile || class == adapter.DestNativeHome {
+			if class == adapter.DestAuthProfile {
 				return nil
 			}
 			return err
@@ -203,16 +217,18 @@ func restoreRunBaselines(p Prepared, base string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(dest), runtimeDirMode); err != nil {
+		real, err := plannedDirIsReal(p, destRoot, filepath.Dir(dest))
+		if err != nil {
 			return err
 		}
-		return os.WriteFile(dest, body, 0o600)
+		if !real {
+			if _, err := os.Stat(filepath.Dir(dest)); os.IsNotExist(err) {
+				return nil
+			}
+			return fmt.Errorf("%w: %s", ErrPathEscape, filepath.Dir(dest))
+		}
+		return replaceFile(dest, body, 0o600)
 	})
-}
-
-func restoreStaleSecretBaselines(home string) error {
-	_, err := RecoverLeftovers(home)
-	return err
 }
 
 // Clean applies the selected scopes. Default / --runtime never deletes
@@ -279,32 +295,10 @@ func InvalidateSystem(home, systemID string) error {
 		if runIsLive(root) {
 			continue
 		}
-		_ = os.RemoveAll(root)
-		if err := os.Remove(rec.path); err != nil && !os.IsNotExist(err) {
+		if err := os.RemoveAll(root); err != nil {
 			return err
 		}
-	}
-	entries, err := os.ReadDir(runsDir(home))
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		root := filepath.Join(runsDir(home), e.Name())
-		if runIsLive(root) {
-			continue
-		}
-		body, err := os.ReadFile(filepath.Join(root, "record.json"))
-		if err != nil {
-			continue
-		}
-		var rec Record
-		if json.Unmarshal(body, &rec) != nil || rec.SystemID != systemID {
-			continue
-		}
-		if err := os.RemoveAll(root); err != nil {
+		if err := os.Remove(rec.path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
@@ -316,13 +310,11 @@ func leftoverRunPaths(home string) ([]string, error) {
 		if runIsLive(path) {
 			return false
 		}
-		return runHasMark(path, recoveredMarkName) || runHasMark(path, finalizedMarkName)
+		return runHasMark(path, recoveredMarkName)
 	})
 }
 
-func markBegun(root string) error     { return markRun(root, begunMarkName) }
-func markRecovered(root string) error { return markRun(root, recoveredMarkName) }
-func markFinalized(root string) error { return markRun(root, finalizedMarkName) }
+func markBegun(root string) error { return markRun(root, begunMarkName) }
 
 func markRun(root, name string) error {
 	if root == "" {

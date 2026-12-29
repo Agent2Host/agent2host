@@ -22,8 +22,8 @@ const (
 	// DestAuthProfile is the stable Auth Profile directory for this Host identity.
 	DestAuthProfile DestinationClass = "auth_profile"
 	DestWorkingDir  DestinationClass = "approved_working_directory"
-	// DestNativeHome is the user's existing Host home (~/.claude, ~/.codex, ~/.kiro).
-	// Runtime writes session files there and restores the previous contents after the run.
+	// DestNativeHome is the per-run KIRO_HOME inside the run-private directory.
+	// Nothing is written to the user's own Host home.
 	DestNativeHome DestinationClass = "native_home"
 )
 
@@ -33,6 +33,14 @@ type ProjectionContext struct {
 	ApprovedWorkingDirectory string
 	// RunPrivateDirectory is the run-local Host home partition (absolute). Empty on check.
 	RunPrivateDirectory string
+	// SessionWorkRoot is the folder the Host will start in, known on both check
+	// and run. It may not exist yet.
+	SessionWorkRoot string
+	// UserHome is the user's real home directory.
+	UserHome string
+	// ForeignMCPServers are tool servers found on this machine that the Agent
+	// does not declare. The projection turns them off for this session.
+	ForeignMCPServers []string
 }
 
 // ProjectionFile is one planned Host-native file. Content is inline bytes
@@ -53,6 +61,8 @@ type ProjectionFile struct {
 type NativeProjectionPlan struct {
 	HostID string           `json:"host_id"`
 	Files  []ProjectionFile `json:"files"`
+	// Layout tells the delivery check where the Adapter wrote each part.
+	Layout *DeliveryLayout `json:"-"`
 }
 
 // SecretRef is a late-resolve binding. Plans must not carry secret values.
@@ -79,7 +89,7 @@ func HostEnvInterpolation(name string) string {
 // is model-readable and must keep placeholders or ${NAME} slots only.
 func SecretOverlayAllowed(class DestinationClass) bool {
 	switch class {
-	case DestHostPrivate, DestHostAuth, DestAuthProfile, DestNativeHome:
+	case DestHostPrivate, DestHostAuth, DestAuthProfile:
 		return true
 	default:
 		return false
