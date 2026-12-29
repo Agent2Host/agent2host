@@ -83,7 +83,9 @@ func (a *codexAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeR
 	lp.Secrets = codexSecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
 	np := adapter.NativeProjectionPlan{HostID: adapter.HostCodex, Files: files, Layout: &adapter.DeliveryLayout{
-		SOPRel: ConfigRel, SkillsDir: SkillsDirRel, HintsRel: ConfigRel, HooksRel: ConfigRel, MCPRel: ConfigRel,
+		SkillDescriptions: adapter.IncludedSkillDescriptions(run, report),
+		SkillClass:        adapter.DestHostPrivate,
+		SOPRel:            ConfigRel, SkillsDir: SkillsDirRel, HintsRel: ConfigRel, HooksRel: ConfigRel, MCPRel: ConfigRel,
 	}}
 	intent := Intent(run, probe)
 	if err := ReconcilePlans(run, intent, report, np, lp, pctx); err != nil {

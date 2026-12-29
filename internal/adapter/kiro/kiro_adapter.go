@@ -71,7 +71,9 @@ func (a *kiroAdapter) Project(run *space.ResolvedAgentRun, probe adapter.ProbeRe
 	lp.Secrets = kiroSecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
 	np := adapter.NativeProjectionPlan{HostID: adapter.HostKiro, Files: files, Layout: &adapter.DeliveryLayout{
-		SOPRel: SOPRel, SkillsDir: SkillsDirRel, HintsRel: AgentsDirRel + "/" + run.AgentID + ".json",
+		SkillDescriptions: adapter.IncludedSkillDescriptions(run, report),
+		SkillClass:        adapter.DestNativeHome,
+		SOPRel:            SOPRel, SkillsDir: SkillsDirRel, HintsRel: AgentsDirRel + "/" + run.AgentID + ".json",
 		HooksRel: AgentsDirRel + "/" + run.AgentID + ".json", MCPRel: AgentsDirRel + "/" + run.AgentID + ".json",
 	}}
 	intent := kiroIntent(run, probe)

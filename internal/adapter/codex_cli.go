@@ -29,6 +29,20 @@ func CodexConfigCLIOverrides(raw []byte) ([]string, error) {
 	return out, nil
 }
 
+// SplitOverride separates literal instructions from the generated portion
+// of a -c value. Preflight and the real launch must agree on this boundary.
+func (lp LaunchPlan) SplitOverride(arg string) (literal, generated string) {
+	const key = `developer_instructions="`
+	if !strings.HasPrefix(arg, key) {
+		return "", arg
+	}
+	if lp.CodexHintBytes <= 0 || lp.CodexHintBytes > len(arg)-len(key)-1 {
+		return arg, ""
+	}
+	n := len(arg) - 1 - lp.CodexHintBytes
+	return arg[:n], arg[n:]
+}
+
 // TOMLOverrideLiteral encodes a parsed TOML value for a Codex -c argument.
 func TOMLOverrideLiteral(v any) string {
 	return tomlOverrideLiteral(v)

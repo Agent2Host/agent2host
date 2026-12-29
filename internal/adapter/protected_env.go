@@ -11,6 +11,8 @@ var launchProtectedEnv = map[string]bool{
 	"BASH_ENV": true, "ENV": true, "ZDOTDIR": true, "IFS": true,
 	"PYTHONSTARTUP": true, "PERL5OPT": true, "RUBYOPT": true, "JAVA_TOOL_OPTIONS": true,
 	"NODE_OPTIONS": true, "NODE_PATH": true, "PERL5LIB": true, "RUBYLIB": true,
+	"XDG_CONFIG_HOME": true, "XDG_DATA_HOME": true,
+	"GIT_SSH_COMMAND": true, "GIT_CONFIG_PARAMETERS": true, "GIT_CONFIG_COUNT": true,
 }
 
 // LaunchProtectedEnv reports whether a process key is owned by launch or Host bind.

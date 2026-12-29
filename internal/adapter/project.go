@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"bytes"
 	"fmt"
 	"path"
 	"sort"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/agent2host/agent2host/internal/compatibility"
 	"github.com/agent2host/agent2host/internal/source/decode"
+	"github.com/agent2host/agent2host/internal/source/skilldoc"
 	"github.com/agent2host/agent2host/internal/space"
 )
 
@@ -104,21 +104,19 @@ func Launch(probe ProbeResult, selectHow string) LaunchPlan {
 func File(rel string, run *space.ResolvedAgentRun, irKey string, fallback []byte) ProjectionFile {
 	body := CopyContent(run, irKey)
 	from := irKey
-	if len(body) == 0 {
+	if _, ok := run.Content[irKey]; !ok {
 		body = fallback
 		from = ""
 	}
-	return ProjectionFile{RelPath: rel, Class: DestProjection, Content: body, FromContent: from}
+	f := ProjectionFile{RelPath: rel, Class: DestProjection, Content: body, FromContent: from}
+	f.Preserve(0, len(body))
+	return f
 }
 
 func skillDoc(run *space.ResolvedAgentRun, id string) []byte {
 	for _, sk := range run.Skills {
 		if sk.ID == id {
-			body := CopyContent(run, sk.Document)
-			if len(body) == 0 {
-				body = []byte("# " + sk.Name + "\n\n" + sk.Description + "\n")
-			}
-			return withYAMLFrontmatter(sk.ID, sk.Description, body)
+			return withYAMLFrontmatter(sk.ID, sk.Description, run.Content[sk.Document])
 		}
 	}
 	return withYAMLFrontmatter(id, "", []byte("# "+id+"\n"))
@@ -132,7 +130,7 @@ func appendAttachmentList(body []byte, skillDir string, members []string) []byte
 		return body
 	}
 	var b strings.Builder
-	b.Write(bytes.TrimRight(body, "\n"))
+	b.Write(body)
 	b.WriteString("\n\nFiles attached to this Skill:\n\n")
 	for _, member := range members {
 		b.WriteString("- ")
@@ -167,15 +165,26 @@ func DisplayName(run *space.ResolvedAgentRun) string {
 	return "agent"
 }
 
+// CardDescription supplies the description required by native role cards
+// without changing the resolved Agent or its source.
+func CardDescription(run *space.ResolvedAgentRun) string {
+	if run != nil && strings.TrimSpace(run.Description) != "" {
+		return run.Description
+	}
+	return "Agent " + DisplayName(run)
+}
+
+// AgentCardHeader starts the frontmatter. Hosts may append their own fields.
+func AgentCardHeader(name string, run *space.ResolvedAgentRun) string {
+	return "---\nname: " + YAMLScalar(name) + "\ndescription: " + yamlScalar(CardDescription(run), true)
+}
+
 func AgentCard(run *space.ResolvedAgentRun, includeSOP bool) []byte {
 	if run == nil {
 		return nil
 	}
 	var b strings.Builder
-	b.WriteString("---\nname: ")
-	b.WriteString(YAMLScalar(run.AgentID))
-	b.WriteString("\ndescription: ")
-	b.WriteString(YAMLScalar(run.Description))
+	b.WriteString(AgentCardHeader(run.AgentID, run))
 	b.WriteString("\n---\n\n")
 	if includeSOP {
 		if body := CopyContent(run, run.SOP); len(body) > 0 {
@@ -203,6 +212,7 @@ func BannerSOPFiles(files []ProjectionFile, sopRel string, run *space.ResolvedAg
 			continue
 		}
 		files[i].Content = withBanner(run, f.Content)
+		files[i].Verbatim = []ByteRange{{End: len(files[i].Content)}}
 		break
 	}
 	return files
@@ -223,18 +233,19 @@ func withBanner(run *space.ResolvedAgentRun, sop []byte) []byte {
 	return []byte(b.String())
 }
 
-func withYAMLFrontmatter(name, description string, body []byte) []byte {
-	if hasYAMLFrontmatter(body) {
-		return body
-	}
-	var b strings.Builder
-	b.WriteString("---\nname: ")
-	b.WriteString(YAMLScalar(name))
-	b.WriteString("\ndescription: ")
-	b.WriteString(YAMLScalar(description))
-	b.WriteString("\n---\n\n")
-	b.Write(body)
-	return []byte(b.String())
+// SkillBody returns a view of the snapshot with only valid leading YAML
+// frontmatter removed. Callers must not mutate the result.
+func SkillBody(document []byte) []byte {
+	_, body := skilldoc.Split(document)
+	return body
+}
+
+func skillHeader(id, description string) []byte {
+	return []byte("---\nname: " + YAMLScalar(id) + "\ndescription: " + yamlScalar(description, true) + "\n---\n\n")
+}
+
+func withYAMLFrontmatter(id, description string, document []byte) []byte {
+	return append(skillHeader(id, description), SkillBody(document)...)
 }
 
 // FrontMatterLen returns how many bytes the leading "---" block takes up, or 0
@@ -250,25 +261,14 @@ func FrontMatterLen(body []byte) int {
 	return 0
 }
 
-func hasYAMLFrontmatter(body []byte) bool {
-	s := strings.TrimPrefix(string(body), "\ufeff")
-	if !strings.HasPrefix(s, "---\n") && !strings.HasPrefix(s, "---\r\n") {
-		return false
-	}
-	rest := s[3:]
-	if i := strings.Index(rest, "\n---\n"); i >= 0 {
-		return true
-	}
-	if i := strings.Index(rest, "\r\n---\r\n"); i >= 0 {
-		return true
-	}
-	return strings.Contains(rest, "\n---")
-}
-
 // YAMLScalar writes one text value for a role or Skill file. A Host that cannot
 // read such a file ignores it, so anything but plain words is quoted: YAML reads
 // "- x" as a list and 123 as a number.
 func YAMLScalar(s string) string {
+	return yamlScalar(s, false)
+}
+
+func yamlScalar(s string, preserveCR bool) string {
 	odd := func(r rune) bool { return !unicode.IsPrint(r) }
 	switch first, _ := utf8.DecodeRuneInString(s); {
 	case !unicode.IsLetter(first), strings.HasSuffix(s, " "), strings.ContainsFunc(s, odd), strings.ContainsAny(s, ":#{}[]&*!|>'\"%@`,"):
@@ -286,7 +286,9 @@ func YAMLScalar(s string) string {
 		case r == '\n':
 			b.WriteString(`\n`)
 		case r == '\r':
-			// drop CR in folded scalars
+			if preserveCR {
+				b.WriteString(`\r`)
+			}
 		case odd(r) && r <= 0xffff:
 			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
@@ -312,10 +314,12 @@ func ProjectSOPAndSkills(run *space.ResolvedAgentRun, report compatibility.Repor
 			continue
 		}
 		skillMD := skillRel(sk.ID)
+		doc := skillDoc(run, sk.ID)
 		files = append(files, ProjectionFile{
 			RelPath:     skillMD,
 			Class:       skillClass,
-			Content:     appendAttachmentList(skillDoc(run, sk.ID), classToken(skillClass)+"/"+path.Dir(skillMD), skillCollateral(sk)),
+			Content:     appendAttachmentList(doc, classToken(skillClass)+"/"+path.Dir(skillMD), skillCollateral(sk)),
+			Verbatim:    []ByteRange{{End: len(doc)}},
 			FromContent: sk.Document,
 		})
 		for _, member := range skillCollateral(sk) {
@@ -416,7 +420,8 @@ func ownFilesText(run *space.ResolvedAgentRun, report compatibility.Report) stri
 	add := func(name string, text []byte) {
 		if len(text) > 0 && !seen[name] && utf8.Valid(text) {
 			seen[name] = true
-			b.WriteString("\n\n## " + name + "\n\n" + strings.TrimSpace(string(text)))
+			b.WriteString("\n\n## " + name + "\n\n")
+			b.Write(text)
 		}
 	}
 	keep := IncludedContexts(report)
@@ -445,17 +450,17 @@ func ownFilesText(run *space.ResolvedAgentRun, report compatibility.Report) stri
 
 // AppendSessionFileHints adds workspace path hints to the named SOP files.
 func AppendSessionFileHints(files []ProjectionFile, rels []string, run *space.ResolvedAgentRun, report compatibility.Report, textFollows bool) []ProjectionFile {
-	return appendText(files, rels, SessionFileHints(run, report, textFollows))
+	return appendText(files, rels, SessionFileHints(run, report, textFollows), false)
 }
 
 // AppendOwnFiles adds the text of the Agent's own files to the named SOP files
 // when the Agent has no read access. Codex does not need it: it reads those
 // files with the shell, and its instructions go on the command line.
 func AppendOwnFiles(files []ProjectionFile, rels []string, run *space.ResolvedAgentRun, report compatibility.Report) []ProjectionFile {
-	return appendText(files, rels, ownFilesText(run, report))
+	return appendText(files, rels, ownFilesText(run, report), true)
 }
 
-func appendText(files []ProjectionFile, rels []string, hints string) []ProjectionFile {
+func appendText(files []ProjectionFile, rels []string, hints string, literal bool) []ProjectionFile {
 	if hints == "" {
 		return files
 	}
@@ -467,8 +472,10 @@ func appendText(files []ProjectionFile, rels []string, hints string) []Projectio
 		if !want[f.RelPath] {
 			continue
 		}
-		body := strings.TrimRight(string(f.Content), "\n")
-		files[i].Content = []byte(body + hints)
+		files[i].Content = append(f.Content, hints...)
+		if literal {
+			files[i].Preserve(len(f.Content), len(files[i].Content))
+		}
 	}
 	return files
 }
@@ -479,9 +486,8 @@ func appendText(files []ProjectionFile, rels []string, hints string) []Projectio
 func AppendProjectFolderNote(files []ProjectionFile, rel string) []ProjectionFile {
 	for i, f := range files {
 		if f.RelPath == rel {
-			body := strings.TrimRight(string(f.Content), "\n")
-			files[i].Content = []byte(body + "\n\nThe project folder is " + WorkingDirToken + ". Create and change files there. " +
-				WorkspaceToken + " only holds reference files for this session and is deleted when the session ends.\n")
+			files[i].Content = append(f.Content, "\n\nThe project folder is "+WorkingDirToken+". Create and change files there. "+
+				WorkspaceToken+" only holds reference files for this session and is deleted when the session ends.\n"...)
 		}
 	}
 	return files

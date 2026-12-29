@@ -40,12 +40,17 @@ func VerifyLaunchPlan(lp LaunchPlan) error {
 }
 
 func ProjectionContent(np NativeProjectionPlan, rel string) ([]byte, bool) {
+	var workspace []byte
+	found := false
 	for _, f := range np.Files {
 		if f.RelPath == rel {
-			return f.Content, true
+			if f.Class == DestHostPrivate || f.Class == DestNativeHome {
+				return f.Content, true
+			}
+			workspace, found = f.Content, true
 		}
 	}
-	return nil, false
+	return workspace, found
 }
 
 func LaunchArgValue(args []string, flag string) (string, bool) {

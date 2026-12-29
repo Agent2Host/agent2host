@@ -76,11 +76,22 @@ func BeginRun(res RunReservation) (Prepared, error) {
 	if p.RunID == "" || p.Root == "" {
 		return Prepared{}, fmt.Errorf("runtime: BeginRun requires a run reservation")
 	}
+	if err := CheckWorkRootOutsideHome(p.Home, p.WorkingDir); err != nil {
+		return Prepared{}, err
+	}
 	rep, err := RecoverLeftovers(p.Home)
 	if err != nil {
 		return Prepared{}, err
 	}
 	p.Recover = rep
+	// Claim the reservation exclusively. A collision is never permission to
+	// populate or roll back somebody else's directory.
+	if err := os.MkdirAll(runsDir(p.Home), runtimeDirMode); err != nil {
+		return Prepared{}, err
+	}
+	if err := os.Mkdir(p.Root, runtimeDirMode); err != nil {
+		return Prepared{}, err
+	}
 	if err := createRunDirs(p); err != nil {
 		_ = os.RemoveAll(p.Root)
 		return Prepared{}, err

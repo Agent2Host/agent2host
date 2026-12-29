@@ -1,8 +1,26 @@
 package adapter
 
 import (
+	"strings"
 	"testing"
 )
+
+// An SOP or a secret can hold any character. One that TOML does not allow as it
+// is made Codex refuse the whole session.
+func TestQuoteTOMLStringKeepsEveryCharacter(t *testing.T) {
+	var all strings.Builder
+	for r := rune(0); r < 0x180; r++ {
+		all.WriteRune(r)
+	}
+	all.WriteString(" 中文 🙂 \u2028 \uffff")
+	doc, err := ParseTOMLMap([]byte("k = " + QuoteTOMLString(all.String())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc["k"] != all.String() {
+		t.Fatalf("got %q, want %q", doc["k"], all.String())
+	}
+}
 
 func TestParseTOMLMapIgnoresCommentsAndWhitespace(t *testing.T) {
 	raw := []byte(`

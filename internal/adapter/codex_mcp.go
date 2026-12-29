@@ -128,7 +128,7 @@ func VerifyPlannedSession(probe ProbeResult, plans Plans, pctx ProjectionContext
 	if probe.HostID != HostCodex || pctx.SessionWorkRoot == "" || !CodexSessionArgs(plans.Launch.Args) {
 		return nil
 	}
-	args := checkPathTokens(plans.Launch.Args, filepath.Join(os.TempDir(), "a2h-planned-session"))
+	args := plans.Launch.checkPathTokens(plans.Launch.Args, filepath.Join(os.TempDir(), "a2h-planned-session"))
 	return VerifyCodexSessionServers(probe.Executable, args, codexListEnv(pctx.UserHome), nearestExistingDir(pctx.SessionWorkRoot))
 }
 

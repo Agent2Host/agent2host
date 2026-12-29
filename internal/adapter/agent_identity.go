@@ -41,3 +41,13 @@ func WrapNamedAgentSOP(run *space.ResolvedAgentRun, sop []byte) []byte {
 	}
 	return []byte(b.String())
 }
+
+// WrapSOP keeps each snapshot interval aligned when adding the identity text.
+func (f *ProjectionFile) WrapSOP(run *space.ResolvedAgentRun) {
+	n := len(namedAgentInstructionPrefix(run))
+	f.Content = WrapNamedAgentSOP(run, f.Content)
+	for i := range f.Verbatim {
+		f.Verbatim[i].Start += n
+		f.Verbatim[i].End += n
+	}
+}

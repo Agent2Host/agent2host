@@ -151,9 +151,29 @@ func TestSecretEnvConflicts(t *testing.T) {
 	if out, err := overlaySecretEnv([]string{"KEY=same"}, []string{"KEY=same", "NEW=1"}); err != nil || len(out) != 2 {
 		t.Fatalf("%v %v", out, err)
 	}
-	env := func(k string) string { return map[string]string{"BASH_ENV": "x", "SHARED": "abc"}[k] }
-	if _, err := resolveSecrets([]adapter.SecretRef{{Name: "BASH_ENV", Consumer: "/environment", Required: true}}, env); err == nil {
-		t.Fatal("a required shell loader variable must be refused")
+	env := func(k string) string {
+		switch k {
+		case "ABSENT":
+			return ""
+		case "SHARED":
+			return "abc"
+		}
+		return "x"
+	}
+	// These load other code or settings into the programs of the session.
+	for _, name := range []string{"BASH_ENV", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} {
+		if _, err := resolveSecrets([]adapter.SecretRef{{Name: name, Consumer: "/environment", Required: true}}, env); err == nil {
+			t.Errorf("a required %s must be refused", name)
+		}
+		if sec, err := resolveSecrets([]adapter.SecretRef{{Name: name, Consumer: "/environment"}}, env); err != nil || len(sec.env) != 0 || len(sec.omitted) != 1 {
+			t.Errorf("an optional %s must be left out: %+v %v", name, sec, err)
+		}
+	}
+	// A company network can need these for its MCP servers.
+	for _, name := range []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"} {
+		if sec, err := resolveSecrets([]adapter.SecretRef{{Name: name, Consumer: "/environment", Required: true}}, env); err != nil || len(sec.env) != 1 {
+			t.Errorf("%s must reach the session: %+v %v", name, sec, err)
+		}
 	}
 	sec, err := resolveSecrets([]adapter.SecretRef{
 		{Name: "SHARED", Consumer: "/mcp_servers/a"},

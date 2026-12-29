@@ -282,10 +282,7 @@ func TestExecuteCleansUpOnce(t *testing.T) {
 
 func TestRecoverSkipsRunThatIsStillStarting(t *testing.T) {
 	home := t.TempDir()
-	root := filepath.Join(runsDir(home), "starting")
-	if err := os.MkdirAll(root, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	root := makeLegacyRunDirs(t, home, "0123456789abcdef")
 	if rep, err := RecoverLeftovers(home); err != nil || len(rep.Recovered) != 0 {
 		t.Fatalf("a run without a begun mark was taken: %+v %v", rep, err)
 	}
@@ -300,13 +297,14 @@ func TestRecoverSkipsRunThatIsStillStarting(t *testing.T) {
 
 func TestParallelStartAndFinish(t *testing.T) {
 	home := t.TempDir()
+	project := t.TempDir()
 	report := hostReport(adapter.HostClaudeCode)
 	const workers, rounds = 12, 25
 	errs := make(chan error, workers)
 	for range workers {
 		go func() {
 			for range rounds {
-				p, err := Prepare(home, home)
+				p, err := Prepare(home, project)
 				if err == nil {
 					_, err = Execute(p, mustAuth(report, adapter.Plans{
 						Projection: adapter.NativeProjectionPlan{Files: sessionFiles(adapter.HostClaudeCode)},

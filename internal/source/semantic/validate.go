@@ -1,6 +1,8 @@
 package semantic
 
 import (
+	"sort"
+
 	"github.com/agent2host/agent2host/internal/artifact"
 	"github.com/agent2host/agent2host/internal/source/decode"
 	"github.com/agent2host/agent2host/internal/source/graph"
@@ -8,6 +10,7 @@ import (
 	"github.com/agent2host/agent2host/internal/source/path"
 	"github.com/agent2host/agent2host/internal/source/rule"
 	"github.com/agent2host/agent2host/internal/source/schema"
+	"github.com/agent2host/agent2host/internal/source/skilldoc"
 )
 
 // Result is register-time validation without Store publish.
@@ -196,6 +199,26 @@ func (e *Engine) tree(root string, fs *path.FS, snap *path.Snapshot) (*Result, e
 		}
 		if path.ScanWarn(raw) {
 			warns = append(warns, rule.Warning{ID: "SRC-CONTENT-SCAN-WARN", Detail: c})
+		}
+	}
+
+	if sys.Skills != nil {
+		var ids []string
+		for id := range *sys.Skills {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			sk := (*sys.Skills)[id]
+			c, err := path.Canonicalize(sk.Document)
+			if err != nil {
+				return nil, err
+			}
+			raw, err := snap.Bytes(c)
+			if err != nil {
+				return nil, err
+			}
+			warns = append(warns, skilldoc.Warnings(raw, id, sk.Description)...)
 		}
 	}
 

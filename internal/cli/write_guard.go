@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -24,7 +25,7 @@ func cmdCodeGuard(stdin io.Reader, stderr io.Writer) int {
 // cmdMessageGuard answers Antigravity CLI's hook protocol. Only a JSON answer
 // blocks a call there; the exit status does not.
 func cmdMessageGuard(dir string, stdin io.Reader, stdout io.Writer) int {
-	payload, err := io.ReadAll(stdin)
+	payload, err := readGuardInput(stdin)
 	if err == nil {
 		err = adapter.CheckGuardedMessage(dir, payload)
 	}
@@ -38,8 +39,24 @@ func cmdMessageGuard(dir string, stdin io.Reader, stdout io.Writer) int {
 	return 0
 }
 
+// maxGuardInput is far more than one tool call needs.
+const maxGuardInput = 8 << 20
+
+var errGuardInput = errors.New("the tool call is too large to check")
+
+// readGuardInput reads the tool call that a Host sends. A larger one is read to
+// its end too: a Host that cannot finish writing might not wait for the answer.
+func readGuardInput(stdin io.Reader) ([]byte, error) {
+	payload, err := io.ReadAll(io.LimitReader(stdin, maxGuardInput+1))
+	if err == nil && len(payload) > maxGuardInput {
+		_, _ = io.Copy(io.Discard, stdin)
+		err = errGuardInput
+	}
+	return payload, err
+}
+
 func answerGuard(stdin io.Reader, stderr io.Writer, check func([]byte) error) int {
-	payload, err := io.ReadAll(stdin)
+	payload, err := readGuardInput(stdin)
 	if err == nil {
 		err = check(payload)
 	}

@@ -88,22 +88,14 @@ func claudeSecretRefs(run *space.ResolvedAgentRun, report compatibility.Report) 
 func projectClaude(run *space.ResolvedAgentRun, report compatibility.Report, files []adapter.ProjectionFile, lp adapter.LaunchPlan, pctx adapter.ProjectionContext, fence bool) ([]adapter.ProjectionFile, adapter.LaunchPlan) {
 	settings, mcpJSON, extra := claudeHostFiles(run, report, pctx, fence)
 	files = append(files, extra...)
-	// Replace the sole agent card. Omit a tools list so Claude keeps its
+	// Omit a tools list so Claude keeps its
 	// native tools; Agent scope stays in settings.json permission rules.
 	cardRel := agentCardRel(run)
-	replaced := false
-	for i, f := range files {
-		if f.RelPath == cardRel {
-			files[i].Content = claudeAgentCard(run)
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		files = append(files, adapter.ProjectionFile{
-			RelPath: cardRel, Class: adapter.DestProjection, Content: claudeAgentCard(run), FromContent: run.AgentSpec,
-		})
-	}
+	card := claudeAgentCard(run)
+	files = append(files, adapter.ProjectionFile{
+		RelPath: cardRel, Class: adapter.DestProjection, Content: card, FromContent: run.AgentSpec,
+		Verbatim: []adapter.ByteRange{{End: len(card)}},
+	})
 	files = append(files, adapter.ProjectionFile{
 		RelPath: SettingsRel, Class: adapter.DestHostPrivate, Content: settings, FromContent: "adapter:claude-settings",
 	})
@@ -367,10 +359,7 @@ func claudeDisallowedTools(run *space.ResolvedAgentRun) string {
 
 func claudeAgentCard(run *space.ResolvedAgentRun) []byte {
 	var b strings.Builder
-	b.WriteString("---\nname: ")
-	b.WriteString(adapter.YAMLScalar(adapter.ClaudeSessionAgent(run.AgentID)))
-	b.WriteString("\ndescription: ")
-	b.WriteString(adapter.YAMLScalar(run.Description))
+	b.WriteString(adapter.AgentCardHeader(adapter.ClaudeSessionAgent(run.AgentID), run))
 	b.WriteString("\n---\n\n# ")
 	b.WriteString(adapter.DisplayName(run))
 	b.WriteByte('\n')

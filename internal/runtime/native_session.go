@@ -15,6 +15,13 @@ func projectedSkillIDs(plan adapter.NativeProjectionPlan) []string {
 	seen := map[string]bool{}
 	var ids []string
 	for _, f := range plan.Files {
+		if plan.Layout != nil {
+			if id, ok := plan.Layout.SkillID(f); ok && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+			continue
+		}
 		rel := filepath.ToSlash(f.RelPath)
 		var id string
 		switch {

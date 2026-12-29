@@ -71,7 +71,8 @@ func (a *antigravityAdapter) Project(run *space.ResolvedAgentRun, probe adapter.
 	lp.Secrets = antigravitySecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
 	np := adapter.NativeProjectionPlan{HostID: adapter.HostAntigravityCLI, Files: files, Layout: &adapter.DeliveryLayout{
-		SOPRel: AgentCardRel(run.AgentID), SkillsDir: SkillsDirRel, HintsRel: AgentCardRel(run.AgentID),
+		SkillDescriptions: adapter.IncludedSkillDescriptions(run, report),
+		SOPRel:            AgentCardRel(run.AgentID), SkillsDir: SkillsDirRel, HintsRel: AgentCardRel(run.AgentID),
 		HooksRel: HooksRel, MCPRel: AgentCardRel(run.AgentID),
 	}}
 	intent := antigravityIntent(run, probe)

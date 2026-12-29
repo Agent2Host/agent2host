@@ -388,8 +388,8 @@ func TestWatchPersistsOpaqueAuthWhileHostRuns(t *testing.T) {
 	script := "#!/bin/sh\n" +
 		"mkdir -p \"$(dirname '" + privateAuth + "')\"\n" +
 		"echo refreshed > '" + privateAuth + "'\n" +
-		"touch '" + ready + "'\n" +
 		"trap 'exit 130' INT\n" +
+		": > '" + ready + "'\n" + // by the shell itself: it drops an interrupt that comes while it waits for a program
 		"while [ -f '" + ready + "' ]; do sleep 0.05; done\n" // ends with the test folder, also when the test fails
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -416,7 +416,7 @@ func TestWatchPersistsOpaqueAuthWhileHostRuns(t *testing.T) {
 		done <- result{err: err}
 	}()
 
-	// The limits leave room for a busy machine: the stand-in alone needs a second to end.
+	// The limits leave room for a busy machine.
 	const limit = 10 * time.Second
 	deadline := time.After(limit)
 	for {

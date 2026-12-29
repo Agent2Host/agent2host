@@ -66,7 +66,7 @@ func overlaySecrets(p Prepared, plan adapter.NativeProjectionPlan, values map[st
 		omit[n] = true
 	}
 	for _, f := range plan.Files {
-		if !adapter.SecretOverlayAllowed(f.Class) {
+		if !adapter.SecretOverlayAllowed(f.Class) || len(f.Verbatim) != 0 {
 			continue
 		}
 		if !bytes.Contains(f.Content, []byte(adapter.SecretPlaceholderPrefix)) {
@@ -95,11 +95,29 @@ func overlaySecrets(p Prepared, plan adapter.NativeProjectionPlan, values map[st
 		} else {
 			out = overlayPlainSecretSlots(body, values, omit)
 		}
-		if err := os.WriteFile(dest, out, secretFileMode(f)); err != nil {
+		if err := replaceFile(dest, out, secretFileMode(f)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Replace only a run-owned path. Unlinking before exclusive creation avoids
+// writing through either a symlink or a hard link left by the session.
+func replaceFile(path string, body []byte, mode os.FileMode) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return createFile(path, body, mode)
+}
+
+func createFile(path string, body []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(body)
+	return errors.Join(err, f.Close())
 }
 
 // secretFileMode keeps a System-local command runnable across overlay/wipe
@@ -309,17 +327,6 @@ func scrubSecretValuesInFile(path string, values map[string]string, mode os.File
 	return replaceFile(path, body, mode)
 }
 
-// replaceFile writes a new file over path. Unlike WriteFile it does not write
-// through a symlink left at path.
-func replaceFile(path string, body []byte, mode os.FileMode) error {
-	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
-		if err := os.Remove(path); err != nil {
-			return err
-		}
-	}
-	return os.WriteFile(path, body, mode)
-}
-
 // persistSecretBaselines stores placeholder Plan bytes so a later Prepare can
 // restore after crash/kill before wipeSecrets runs. Restore skips runs that
 // still hold a live.lock (concurrent Execute).
@@ -368,6 +375,10 @@ func expandLaunchEnv(p Prepared, env map[string]string) []string {
 }
 
 func expandLaunchArgs(p Prepared, args []string) []string {
+	return expandPlanArgs(p, adapter.LaunchPlan{}, args)
+}
+
+func expandPlanArgs(p Prepared, lp adapter.LaunchPlan, args []string) []string {
 	if len(args) == 0 {
 		return nil
 	}
@@ -376,7 +387,8 @@ func expandLaunchArgs(p Prepared, args []string) []string {
 		// Codex reads the value after -c as TOML. Every other argument is a
 		// plain string that no shell or parser touches.
 		if i > 0 && args[i-1] == "-c" {
-			out[i] = expandPaths(p, a, adapter.TOMLStringInterior)
+			prefix, generated := lp.SplitOverride(a)
+			out[i] = prefix + expandPaths(p, generated, adapter.TOMLStringInterior)
 			continue
 		}
 		out[i] = expandTokens(p, a)
@@ -418,34 +430,6 @@ func expandPaths(p Prepared, s string, encode func(string) string) string {
 
 func expandTokens(p Prepared, s string) string {
 	return expandPaths(p, s, nil)
-}
-
-// expandWorkspaceInFiles rewrites path tokens in Plan files after materialize
-// so MCP/Hook local paths resolve under RunWorkspace while Host cwd stays
-// ApprovedWorkingDirectory. Plans keep the token; disk gets absolute paths.
-func expandWorkspaceInFiles(p Prepared, plan adapter.NativeProjectionPlan) error {
-	for _, f := range plan.Files {
-		if !bytes.Contains(f.Content, []byte("$A2H_")) {
-			continue
-		}
-		root, err := rootFor(p, f.Class)
-		if err != nil {
-			return err
-		}
-		dest, err := joinUnder(root, f.RelPath)
-		if err != nil {
-			return err
-		}
-		body, err := os.ReadFile(dest)
-		if err != nil {
-			return err
-		}
-		body = expandFilePaths(p, body, strings.HasSuffix(strings.ToLower(f.RelPath), ".toml"))
-		if err := os.WriteFile(dest, body, secretFileMode(f)); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func expandFilePaths(p Prepared, body []byte, toml bool) []byte {

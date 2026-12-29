@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/agent2host/agent2host/internal/source/decode"
+	srcpath "github.com/agent2host/agent2host/internal/source/path"
 	"github.com/agent2host/agent2host/internal/space"
 )
 
@@ -116,8 +117,8 @@ func resolveFixed(rel, userHome string) (WorkRootResolution, error) {
 	if userHome == "" {
 		return WorkRootResolution{}, ErrWorkRootNeedHome
 	}
-	if err := checkPathFromHome(rel); err != nil {
-		return WorkRootResolution{}, err
+	if srcpath.FromHome(rel) != nil {
+		return WorkRootResolution{}, ErrWorkRootBadRel
 	}
 	home, err := filepath.Abs(userHome)
 	if err != nil {
@@ -183,44 +184,23 @@ func resolveInvocation(projectFlag, cwd string) (WorkRootResolution, error) {
 	if err != nil {
 		return WorkRootResolution{}, err
 	}
-	abs = filepath.Clean(abs)
-	st, err := os.Lstat(abs)
+	// The Host sees its folder without links, on macOS for example
+	// /private/tmp for /tmp. Its rules and its trust list use that path.
+	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return WorkRootResolution{}, fmt.Errorf("%w: %s", ErrWorkRootMissing, abs)
 		}
 		return WorkRootResolution{}, err
 	}
-	if st.Mode()&os.ModeSymlink != 0 {
-		target, err := filepath.EvalSymlinks(abs)
-		if err != nil {
-			return WorkRootResolution{}, err
-		}
-		abs = target
-		st, err = os.Stat(abs)
-		if err != nil {
-			return WorkRootResolution{}, err
-		}
+	st, err := os.Stat(real)
+	if err != nil {
+		return WorkRootResolution{}, err
 	}
 	if !st.IsDir() {
 		return WorkRootResolution{}, ErrWorkRootNotDir
 	}
-	return WorkRootResolution{Mode: decode.WorkRootInvocation, Path: abs, Exists: true}, nil
-}
-
-func checkPathFromHome(rel string) error {
-	// Align with macOS directory names: '/' separates, ':' is reserved.
-	// Backslash is a legal character in a macOS name, not a separator here.
-	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "\\") ||
-		strings.HasPrefix(rel, "~") || strings.ContainsRune(rel, 0) || strings.Contains(rel, ":") {
-		return ErrWorkRootBadRel
-	}
-	for _, seg := range strings.Split(rel, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return ErrWorkRootBadRel
-		}
-	}
-	return nil
+	return WorkRootResolution{Mode: decode.WorkRootInvocation, Path: real, Exists: true}, nil
 }
 
 func confinedToHome(abs, home string) error {

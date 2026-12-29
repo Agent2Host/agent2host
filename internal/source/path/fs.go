@@ -177,6 +177,11 @@ func (fs *FS) storeInternal(absPath string) bool {
 		filepath.Join(space, "systems"),
 		filepath.Join(space, "registry.json"),
 		filepath.Join(space, "registry.lock"),
+		filepath.Join(home, "auth-profiles"),
+		filepath.Join(home, "host-auth"),
+		filepath.Join(home, "runs"),
+		filepath.Join(home, "quarantine"),
+		filepath.Join(home, "records"),
 	} {
 		if containedOrEqual(root, target) {
 			return true

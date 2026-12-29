@@ -39,7 +39,8 @@ func Agent(a *decode.AgentSource) ([]rule.Warning, error) {
 	return warns, nil
 }
 
-// System checks agents[] canonical uniqueness and Skill registry shape.
+// System checks agents[] canonical uniqueness, the work folder and Skill
+// registry shape.
 func System(s *decode.SystemSource) error {
 	seen := map[string]struct{}{}
 	var agentCanon []string
@@ -56,6 +57,11 @@ func System(s *decode.SystemSource) error {
 	}
 	if err := path.Collide(agentCanon); err != nil {
 		return err
+	}
+	if s.WorkRoot != nil && s.WorkRoot.Mode == decode.WorkRootFixed {
+		if err := path.FromHome(s.WorkRoot.PathFromHome); err != nil {
+			return err
+		}
 	}
 	if s.Skills == nil {
 		return nil

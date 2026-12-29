@@ -228,17 +228,8 @@ func TestInvalidateSystemUsesRecordsDirAndKeepsUnknownLiveDirs(t *testing.T) {
 	home := t.TempDir()
 	sys := "dev-studio"
 	runID := "abc123deadbeef00"
-	if err := os.MkdirAll(filepath.Join(home, "records"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(home, "runs", runID), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	rec := Record{RunID: runID, SystemID: sys, AgentID: "release-notes"}
-	body, _ := json.Marshal(rec)
-	if err := os.WriteFile(recordPath(home, runID), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(home, "runs", runID, begunMarkName), []byte("1\n"))
+	mustWriteJSON(t, recordPath(home, runID), sampleRunRecord(runID, sys))
 	unknown := filepath.Join(home, "runs", "unknown-run")
 	if err := os.MkdirAll(unknown, 0o700); err != nil {
 		t.Fatal(err)
@@ -246,24 +237,15 @@ func TestInvalidateSystemUsesRecordsDirAndKeepsUnknownLiveDirs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(unknown, "note.txt"), []byte("keep\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	liveID := "live-run-id-0001"
+	liveID := "abc123deadbeef01"
 	liveRoot := filepath.Join(home, "runs", liveID)
-	if err := os.MkdirAll(liveRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(liveRoot, begunMarkName), []byte("1\n"))
 	if err := os.WriteFile(filepath.Join(liveRoot, "live.lock"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	liveRec := Record{RunID: liveID, SystemID: sys, AgentID: "release-notes"}
-	liveBody, _ := json.Marshal(liveRec)
-	if err := os.WriteFile(recordPath(home, liveID), liveBody, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	orphanID := "orphan-record-0001"
-	orphanBody, _ := json.Marshal(Record{RunID: orphanID, SystemID: sys, AgentID: "release-notes"})
-	if err := os.WriteFile(recordPath(home, orphanID), orphanBody, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, recordPath(home, liveID), sampleRunRecord(liveID, sys))
+	orphanID := "abc123deadbeef02"
+	mustWriteJSON(t, recordPath(home, orphanID), sampleRunRecord(orphanID, sys))
 
 	if err := InvalidateSystem(home, sys); err != nil {
 		t.Fatal(err)

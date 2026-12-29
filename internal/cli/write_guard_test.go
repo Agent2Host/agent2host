@@ -43,6 +43,35 @@ func TestCodeGuardExitStatus(t *testing.T) {
 	}
 }
 
+// A write that is too large to check is blocked. The Host must still be able to
+// finish sending it, or it might not wait for the answer.
+func TestGuardInputHasALimit(t *testing.T) {
+	root := t.TempDir()
+	call := `{"cwd":"` + root + `","tool_input":{"path":"a.txt"}}`
+	pad := func(size int) *strings.Reader { return strings.NewReader(call + strings.Repeat(" ", size-len(call))) }
+	for _, tc := range []struct {
+		size    int
+		blocked bool
+	}{{maxGuardInput, false}, {maxGuardInput + 1, true}, {3 * maxGuardInput, true}} {
+		write, message := pad(tc.size), pad(tc.size)
+		var why, answer bytes.Buffer
+		if got := cmdWriteGuard(root, write, &why); (got == 2) != tc.blocked || write.Len() != 0 {
+			t.Errorf("%d bytes: exit %d, %d bytes not read, %s", tc.size, got, write.Len(), why.String())
+		}
+		if tc.blocked && !strings.Contains(why.String(), "too large") {
+			t.Errorf("%d bytes: no reason in %q", tc.size, why.String())
+		}
+		cmdMessageGuard(root, message, &answer)
+		if strings.Contains(answer.String(), "too large") != tc.blocked || message.Len() != 0 {
+			t.Errorf("%d bytes: %d bytes not read, %s", tc.size, message.Len(), answer.String())
+		}
+		// The rest is read, but not kept.
+		if payload, _ := readGuardInput(pad(tc.size)); len(payload) > maxGuardInput+1 {
+			t.Errorf("%d bytes: %d bytes in memory", tc.size, len(payload))
+		}
+	}
+}
+
 func TestMessageGuardAnswers(t *testing.T) {
 	dir := t.TempDir()
 	const from = `"conversationId":"child","rootConversationId":"main"`

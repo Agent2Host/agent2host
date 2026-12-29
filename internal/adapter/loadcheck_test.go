@@ -14,6 +14,10 @@ func TestLocalLoadCheckClaudeSettings(t *testing.T) {
 			Files: []ProjectionFile{{
 				RelPath: "host-config/settings.json",
 				Content: []byte(`{"permissions":{"allow":["Read"]},"sandbox":{"enabled":true}}`),
+			}, {
+				Class:   DestProjection,
+				RelPath: ".claude/agents/demo.md",
+				Content: []byte("---\nname: demo\ndescription: demo\n---\n"),
 			}},
 		},
 		Launch: LaunchPlan{Args: []string{"--agent", "demo", "--settings", "host-config/settings.json", "--strict-mcp-config", "--mcp-config", "x"}},
@@ -173,6 +177,14 @@ func TestLocalLoadCheckAntigravityRejectsBypasses(t *testing.T) {
 			p.Projection.Files[0].Content = []byte(strings.Replace(string(p.Projection.Files[0].Content), `"deny":[]`, `"deny":["read_url(*)"]`, 1))
 			p.Projection.Files[1].Content = []byte(strings.Replace(antigravityLoadCheckCard("demo"), "  - search_web\n", "", 1))
 		}},
+		{name: "picture tool although reading is off", mut: func(p *Plans) {
+			p.Projection.Files[0].Content = []byte(strings.Replace(string(p.Projection.Files[0].Content), `"deny":[]`, `"deny":["read_file(*)"]`, 1))
+			p.Projection.Files[1].Content = []byte(strings.Replace(antigravityLoadCheckCard("demo"), "  - define_subagent\n", "", 1))
+		}},
+		{name: "new subagents although reading is off", mut: func(p *Plans) {
+			p.Projection.Files[0].Content = []byte(strings.Replace(string(p.Projection.Files[0].Content), `"deny":[]`, `"deny":["read_file(*)"]`, 1))
+			p.Projection.Files[1].Content = []byte(strings.Replace(antigravityLoadCheckCard("demo"), "  - generate_image\n", "", 1))
+		}},
 		{name: "role card with half of the subagent tools", mut: func(p *Plans) {
 			p.Projection.Files[1].Content = []byte(strings.Replace(antigravityLoadCheckCard("demo"), "  - send_message\n", "", 1))
 		}},
@@ -225,7 +237,7 @@ func codexLoadCheckLaunch(args []string) LaunchPlan {
 
 func antigravityLoadCheckCard(agentID string) string {
 	body := "---\nname: " + AntigravitySessionAgent(agentID) + "\ndescription: demo\ninheritMcp: false\ntools:\n"
-	for _, tool := range append(antigravityLoadCheckTools(), "search_web", "invoke_subagent", "send_message", "manage_subagents", "define_subagent") {
+	for _, tool := range append(antigravityLoadCheckTools(), "generate_image", "search_web", "invoke_subagent", "send_message", "manage_subagents", "define_subagent") {
 		body += "  - " + tool + "\n"
 	}
 	return body + "---\n\n# demo\n"
@@ -392,5 +404,18 @@ func TestCheckPathTokensFollowsLaunchRules(t *testing.T) {
 	want := []string{"--add-dir", `/tmp/q"x/A2H_WORKDIR`, "-c", `a="/tmp/q\"x/A2H_WORKSPACE"`}
 	if !equalStrings(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestCodexCheckPathsKeepInstructionLiterals(t *testing.T) {
+	// An author can even type the same text that the generated hint uses.
+	hint := "\n- " + WorkspaceToken + "/contexts/guide.md\n"
+	literal := "Examples: \"\\" + PrivateToken + hint
+	args := []string{"-c", "developer_instructions=" + QuoteTOMLString(literal+hint)}
+	lp := LaunchPlan{CodexHintBytes: len(TOMLStringInterior(hint))}
+	got := lp.checkPathTokens(args, "/tmp/quoted\"dir")
+	want := "developer_instructions=" + QuoteTOMLString(literal+strings.ReplaceAll(hint, WorkspaceToken, "/tmp/quoted\"dir/A2H_WORKSPACE"))
+	if got[1] != want {
+		t.Fatalf("preflight altered the SOP or missed the generated path: got %q, want %q", got[1], want)
 	}
 }

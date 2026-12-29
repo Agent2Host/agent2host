@@ -71,6 +71,19 @@ type ProjectionFile struct {
 	Content     []byte           `json:"content,omitempty"`
 	FromContent string           `json:"from_content,omitempty"`
 	Executable  bool             `json:"executable,omitempty"`
+	Verbatim    []ByteRange      `json:"verbatim,omitempty"`
+}
+
+// ByteRange is a half-open byte interval in the approved projection. Verbatim
+// intervals carry snapshot text, even when embedded inside Host instructions.
+// The bounds are part of the plan digest, just like the bytes they protect.
+type ByteRange struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+func (f *ProjectionFile) Preserve(start, end int) {
+	f.Verbatim = append(f.Verbatim, ByteRange{start, end})
 }
 
 // NativeProjectionPlan is which files to generate. It is not files on disk.
@@ -120,6 +133,9 @@ func HostProcessConsumer(consumer string) bool {
 
 // LaunchPlan is how to start the probed Host. It is not a running process.
 type LaunchPlan struct {
+	// Only this many bytes at the end of the quoted developer_instructions
+	// value are generated path hints. Everything before them is literal.
+	CodexHintBytes  int               `json:"codex_hint_bytes,omitempty"`
 	Executable      string            `json:"executable"`
 	Args            []string          `json:"args,omitempty"`
 	WorkingDirClass DestinationClass  `json:"working_dir_class"`

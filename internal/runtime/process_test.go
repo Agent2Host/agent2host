@@ -20,7 +20,7 @@ func TestExecuteInterruptPersistsOpaqueAuth(t *testing.T) {
 	script := "#!/bin/sh\n" +
 		"mkdir -p \"$(dirname '" + privateAuth + "')\"\n" +
 		"trap 'echo refreshed > \"" + privateAuth + "\"; exit 130' INT\n" +
-		"touch '" + ready + "'\n" +
+		": > '" + ready + "'\n" + // by the shell itself: it drops an interrupt that comes while it waits for a program
 		"while [ -f '" + ready + "' ]; do sleep 0.05; done\n" // ends with the test folder, also when the test fails
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

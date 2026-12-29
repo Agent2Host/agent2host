@@ -117,7 +117,7 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 		return out.fail(ClassInfra, "materialize", err)
 	}
 	if err := expandWorkspaceInFiles(p, plans.Projection); err != nil {
-		return out.fail(ClassInfra, "materialize", err)
+		return out.fail(ClassPreLaunch, "delivery", err)
 	}
 	sec, err := resolveSecrets(plans.Launch.Secrets, opts.Getenv)
 	if err != nil {
@@ -157,7 +157,7 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 			return out.fail(ClassPreLaunch, "codex_home", errors.New("Codex launch requires HOME to locate the user's Codex home"))
 		}
 	}
-	cmd := exec.Command(plans.Launch.Executable, expandLaunchArgs(p, launchArgs)...)
+	cmd := exec.Command(plans.Launch.Executable, expandPlanArgs(p, plans.Launch, launchArgs)...)
 	hostStartHooks.Store(cmd, func(pid int) {
 		_ = writeHostPID(p.Root, pid)
 	})
@@ -183,8 +183,14 @@ func (x *execution) run(auth *Authorization, out *Outcome) error {
 			return out.fail(ClassPreLaunch, "work_root", err)
 		}
 	}
+	if err := CheckWorkRootOutsideHome(p.Home, p.WorkingDir); err != nil {
+		return out.fail(ClassPreLaunch, "work_root", err)
+	}
 	if err := recheckSession(p, plans, cmd, x.report.Host.Version); err != nil {
 		return out.fail(ClassPreLaunch, "session_conflict", err)
+	}
+	if err := verifyExpandedDelivery(p, plans.Projection, cmd.Args[1:]); err != nil {
+		return out.fail(ClassPreLaunch, "delivery", err)
 	}
 	select {
 	case <-x.stop:
@@ -254,6 +260,9 @@ func (x *execution) finish(out Outcome, err error) (Outcome, error) {
 }
 
 func (x *execution) cleanup() (stage string, err error) {
+	if err := checkRunDirectory(x.p); err != nil {
+		return "cleanup", fmt.Errorf("%w: %v", ErrWorkspaceCleanup, err)
+	}
 	if x.overlaid {
 		if err := wipeSecretsAfterRun(x.p, x.plan, x.secrets); err != nil {
 			return "wipe_secrets", fmt.Errorf("%w: %v", ErrSecretWipe, err)

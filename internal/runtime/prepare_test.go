@@ -90,7 +90,7 @@ func TestBeginRunLockStopsForeignRecover(t *testing.T) {
 	}
 }
 
-func TestBeginRunCleansPartialCreate(t *testing.T) {
+func TestBeginRunKeepsPreexistingDirectory(t *testing.T) {
 	home := t.TempDir()
 	_, res, err := PrepareContext(home, t.TempDir(), ContextRun)
 	if err != nil {
@@ -100,13 +100,28 @@ func TestBeginRunCleansPartialCreate(t *testing.T) {
 	if err := os.MkdirAll(p.Root, runtimeDirMode); err != nil {
 		t.Fatal(err)
 	}
-	// Survive RecoverLeftovers so the workspace-as-file can fail the next mkdir.
+	// A reservation is not evidence that the existing directory belongs to us.
 	if err := os.WriteFile(filepath.Join(p.Root, liveLockName), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(p.Workspace, []byte("not-a-directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := BeginRun(res); err == nil {
+		t.Fatal("expected BeginRun to reject a collision")
+	}
+	if body, err := os.ReadFile(p.Workspace); err != nil || string(body) != "not-a-directory" {
+		t.Fatalf("preexisting workspace changed: %q %v", body, err)
+	}
+}
+
+func TestBeginRunCleansPartialCreate(t *testing.T) {
+	_, res, err := PrepareContext(t.TempDir(), t.TempDir(), ContextRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := res.prepared
+	res.prepared.Workspace = filepath.Join(p.Root, liveLockName, "cannot-create")
 	if _, err := BeginRun(res); err == nil {
 		t.Fatal("expected BeginRun to fail when workspace cannot be created")
 	}

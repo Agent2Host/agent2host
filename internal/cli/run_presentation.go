@@ -49,7 +49,7 @@ func renderRunAuthorizationFailure(stdout, stderr io.Writer, report compatibilit
 			printReportRefusalReasons(stderr, report)
 		}
 	default:
-		fmt.Fprintln(stderr, "Not started. Agent2Host could not prepare this session.")
+		fmt.Fprintf(stderr, "Not started. Agent2Host could not prepare this session.\nReason: %v\n", err)
 	}
 	renderRunDetails(stderr, report, runtime.Outcome{}, err, verbose)
 }

@@ -167,8 +167,14 @@ func TestCLIRemoveUnregistersBeforeInvalidate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(left, "begun"), []byte("1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "records"), []byte("not-a-dir"), 0o600); err != nil {
+	// Keep a valid data home but make the record scan fail after removal.
+	records := filepath.Join(home, "records")
+	if err := os.Mkdir(records, 0); err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(records, 0o700) })
+	if _, err := os.ReadDir(records); err == nil {
+		t.Skip("current user can read a mode-000 directory")
 	}
 
 	out.Reset()
@@ -581,12 +587,30 @@ func TestCLIRemoveAndClean(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(q, "x"), []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	left := filepath.Join(home, "runs", "old")
-	if err := os.MkdirAll(left, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(left, "recovered"), []byte("1\n"), 0o600); err != nil {
-		t.Fatal(err)
+	// What a killed session leaves: a secret in a file, its baseline, and the
+	// lock of a process that is gone.
+	left := filepath.Join(home, "runs", "0123456789abcdef")
+	stuck := filepath.Join(home, "runs", "0123456789abcde0")
+	note := filepath.Join(home, "runs", "personal", "note")
+	ordinary := filepath.Join(home, "records", "notes.json")
+	for path, body := range map[string]string{
+		note:                             "keep",
+		ordinary:                         `{"system_id":"fm","recorded_at":"2001-01-01T00:00:00Z"}`,
+		filepath.Join(left, "begun"):     "1\n",
+		filepath.Join(left, "live.lock"): "999999\n",
+		filepath.Join(left, "private", "host-config", "mcp.json"):                         "fake-secret-value",
+		filepath.Join(left, "secret-baseline", "host_private", "host-config", "mcp.json"): "placeholder",
+		// The folder of the secret is gone, so it cannot be cleaned.
+		filepath.Join(stuck, "begun"):   "1\n",
+		filepath.Join(stuck, "private"): "not a folder",
+		filepath.Join(stuck, "secret-baseline", "host_private", "host-config", "mcp.json"): "placeholder",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	out.Reset()
@@ -595,10 +619,10 @@ func TestCLIRemoveAndClean(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("dry-run %d %s", code, errb.String())
 	}
-	if !strings.Contains(out.String(), left) {
-		t.Fatalf("dry-run should list leftover run: %s", out.String())
+	if !strings.Contains(out.String(), left) || !strings.Contains(out.String(), stuck) {
+		t.Fatalf("dry-run should list leftover runs: %s", out.String())
 	}
-	if _, err := os.Stat(left); err != nil {
+	if _, err := os.Stat(filepath.Join(left, "private", "host-config", "mcp.json")); err != nil {
 		t.Fatal("dry-run must not delete")
 	}
 
@@ -609,6 +633,12 @@ func TestCLIRemoveAndClean(t *testing.T) {
 	}
 	if _, err := os.Stat(left); err == nil {
 		t.Fatal("default clean should delete leftover run")
+	}
+	if !strings.Contains(out.String(), "deleted 1 items") || !strings.Contains(errb.String(), "was set aside ("+filepath.Base(stuck)+"). Use a2h clean --quarantine") {
+		t.Fatalf("clean must say what it deleted and what not: %q %q", out.String(), errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, "quarantine", filepath.Base(stuck))); err != nil {
+		t.Fatal("a run that cannot be cleaned must go to quarantine")
 	}
 	if _, err := os.Stat(q); err != nil {
 		t.Fatal("default clean must keep quarantine")
@@ -636,6 +666,11 @@ func TestCLIRemoveAndClean(t *testing.T) {
 	if _, err := os.Stat(hostState); err != nil {
 		t.Fatal("remove must keep Host state")
 	}
+	for _, path := range []string{note, ordinary} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("clean and remove must keep unrelated files: %v", err)
+		}
+	}
 }
 
 func TestCLICleanHostStateRequiresHost(t *testing.T) {
@@ -648,7 +683,7 @@ func TestCLICleanHostStateRequiresHost(t *testing.T) {
 
 func TestCLICleanHostStateRejectsTraversal(t *testing.T) {
 	home := t.TempDir()
-	outside := filepath.Join(home, "outside")
+	outside := filepath.Join(home, "space")
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +692,7 @@ func TestCLICleanHostStateRejectsTraversal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	code := cli.Main([]string{"a2h", "--home", home, "clean", "--host-state", "--host", "../outside"}, &out, &errb)
+	code := cli.Main([]string{"a2h", "--home", home, "clean", "--host-state", "--host", "../space"}, &out, &errb)
 	if code != cli.ExitUsage {
 		t.Fatalf("code=%d stderr=%q", code, errb.String())
 	}
@@ -753,16 +788,10 @@ func TestCLICheckFixedRejectsProject(t *testing.T) {
 }
 
 func TestCLICheckFixedDoesNotCreate(t *testing.T) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
 	rel := "A2HWorkRootCheckNoCreate"
 	abs := filepath.Join(homeDir, rel)
-	if err := os.RemoveAll(abs); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(abs) })
 
 	src := writeMiniSystem(t, `{"mode":"fixed","path_from_home":"`+rel+`"}`)
 	home := t.TempDir()
@@ -786,16 +815,10 @@ func TestCLICheckFixedDoesNotCreate(t *testing.T) {
 }
 
 func TestCLIRunFixedDoesNotCreateWhenRefused(t *testing.T) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
 	rel := "A2HWorkRootRunNoCreate"
 	abs := filepath.Join(homeDir, rel)
-	if err := os.RemoveAll(abs); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(abs) })
 
 	src := writeMiniSystem(t, `{"mode":"fixed","path_from_home":"`+rel+`"}`)
 	home := t.TempDir()
@@ -820,16 +843,10 @@ func TestCLIRunFixedDoesNotCreateWhenRefused(t *testing.T) {
 }
 
 func TestCLIRunFixedCreatesAfterAuthorize(t *testing.T) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
 	rel := "A2HWorkRootRunCreate"
 	abs := filepath.Join(homeDir, rel)
-	if err := os.RemoveAll(abs); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(abs) })
 
 	src := writeMiniSystem(t, `{"mode":"fixed","path_from_home":"`+rel+`"}`)
 	home := t.TempDir()

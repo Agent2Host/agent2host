@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -90,9 +89,9 @@ func runHostProcessWithSignalsAndStarted(cmd *exec.Cmd, launch adapter.LaunchPla
 				}
 				continue
 			}
-			if err := cmd.Process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
-				return result, err
-			}
+			// If this fails, the Host still runs and still needs its files. Only
+			// its end may lead to the cleanup.
+			_ = cmd.Process.Signal(sig)
 		}
 	}
 }

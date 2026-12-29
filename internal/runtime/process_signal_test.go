@@ -115,6 +115,36 @@ func TestClosedTerminalStillCleansUp(t *testing.T) {
 	}
 }
 
+// The cleanup follows the end of the Host. A signal that could not be sent once
+// started it early, and the Host went on without its files.
+func TestFailedSignalStillWaitsForTheHost(t *testing.T) {
+	end := filepath.Join(t.TempDir(), "end")
+	cmd := exec.Command("/bin/sh", "-c", "while [ ! -f '"+end+"' ]; do sleep 0.02; done; exit 5")
+	signals, started := make(chan os.Signal), make(chan *os.Process, 1)
+	result := make(chan error, 1)
+	go func() {
+		_, err := runHostProcessWithSignalsAndStarted(cmd, adapter.LaunchPlan{}, signals, started)
+		result <- err
+	}()
+	host := <-started
+	t.Cleanup(func() { _ = host.Kill() })
+	// The system knows no such signal, so sending it fails.
+	for range 2 {
+		select {
+		case signals <- syscall.Signal(99):
+		case err := <-result:
+			t.Fatalf("stopped waiting while the Host was running: %v", err)
+		}
+	}
+	if err := os.WriteFile(end, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var exit *exec.ExitError
+	if err := <-result; !errors.As(err, &exit) || exit.ExitCode() != 5 {
+		t.Fatalf("want the end of the Host, got %v", err)
+	}
+}
+
 // kiro-cli starts kiro-cli-chat and ends at once on SIGTERM. In real sessions
 // kiro-cli-chat then went on working after its session folder was deleted. Here
 // xargs is the worker: it runs a command, and does not end it when it is stopped.

@@ -97,30 +97,15 @@ func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files
 		if f.RelPath != SOPRel {
 			continue
 		}
-		files[i].Content = kiroSOPBody(run, f.Content)
+		files[i].WrapSOP(run)
 		break
 	}
 	agentRel := AgentsDirRel + "/" + run.AgentID + ".json"
 	card, extras := kiroAgentDoc(run, report, dialect)
 	files = append(files, extras...)
-	replaced := false
-	for i, f := range files {
-		if f.RelPath == agentRel {
-			files[i].Content = card
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		files = append(files, adapter.ProjectionFile{
-			RelPath: agentRel, Class: adapter.DestNativeHome, Content: card, FromContent: run.AgentSpec,
-		})
-	}
-	for i, f := range files {
-		if f.RelPath == agentRel {
-			files[i].Class = adapter.DestNativeHome
-		}
-	}
+	files = append(files, adapter.ProjectionFile{
+		RelPath: agentRel, Class: adapter.DestNativeHome, Content: card, FromContent: run.AgentSpec,
+	})
 	if dialect == adapter.DialectKiroAgentJSONV3 {
 		sandbox, _ := json.MarshalIndent(kiroSandboxDoc(run), "", "  ")
 		files = append(files, adapter.ProjectionFile{
@@ -134,10 +119,6 @@ func projectKiro(run *space.ResolvedAgentRun, report compatibility.Report, files
 	}
 	lp.Env[EnvHome] = SessionHomeToken()
 	return files, lp
-}
-
-func kiroSOPBody(run *space.ResolvedAgentRun, sop []byte) []byte {
-	return adapter.WrapNamedAgentSOP(run, sop)
 }
 
 func kiroAgentDoc(run *space.ResolvedAgentRun, report compatibility.Report, dialect string) ([]byte, []adapter.ProjectionFile) {
@@ -451,7 +432,10 @@ func kiroPermissionRules(run *space.ResolvedAgentRun, report compatibility.Repor
 		add("fs_read", "deny", nil)
 	}
 	if adapter.FSWriteAllowed(run) {
-		add("fs_write", "allow", nil)
+		// This rule covers the whole disk, and the check that keeps writes in the
+		// project has only been tried on CLI 2.x (kiroGuardHooks). So Kiro has to
+		// ask before each write.
+		add("fs_write", "ask", nil)
 	} else {
 		add("fs_write", "deny", nil)
 	}

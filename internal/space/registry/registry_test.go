@@ -174,6 +174,39 @@ func TestCorruptJSON(t *testing.T) {
 	}
 }
 
+// An existing file without the list of Systems is damaged. As an empty registry
+// it let the next register delete the entries of all other Systems.
+func TestRegistryWithoutSystemsIsCorrupt(t *testing.T) {
+	for body, corrupt := range map[string]bool{
+		`{}`: true, `{"systems":null}`: true, `{"system":{}}`: true, `null`: true,
+		`{"systems":{}}`: false,
+	} {
+		home := t.TempDir()
+		file := filepath.Join(home, "space", "registry.json")
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		reg, err := registry.New(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, loadErr := reg.Load()
+		writeErr := reg.WithWrite(func(*registry.Document) error { return nil })
+		for step, err := range map[string]error{"read": loadErr, "write": writeErr} {
+			var re *registry.Error
+			if got := errors.As(err, &re) && re.Kind == registry.KindCorrupt; got != corrupt || !corrupt && err != nil {
+				t.Errorf("%s of %s: %v", step, body, err)
+			}
+		}
+		if got, err := os.ReadFile(file); corrupt && (err != nil || string(got) != body) {
+			t.Errorf("%s was replaced: %q %v", body, got, err)
+		}
+	}
+}
+
 func TestCanonicalSource(t *testing.T) {
 	dir := t.TempDir()
 	a, err := registry.CanonicalSource(dir)

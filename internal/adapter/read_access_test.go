@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/agent2host/agent2host/internal/adapter"
+	"github.com/agent2host/agent2host/internal/adapter/antigravity"
 	"github.com/agent2host/agent2host/internal/source/decode"
 	"github.com/agent2host/agent2host/internal/space"
 )
@@ -70,6 +71,14 @@ func TestAgentWithoutReadAccess(t *testing.T) {
 				for _, rule := range []string{"read_file(*)", "read_file(" + adapter.WorkingDirToken + ")"} {
 					if strings.Contains(settings, rule) == readable {
 						t.Errorf("readable=%v: rule %s is wrong", readable, rule)
+					}
+				}
+				// Real sessions showed that generate_image opens any picture by its
+				// path, that no rule covers this, and that a new subagent gets the tool.
+				card := fileBody(files, antigravity.AgentCardRel(run.AgentID))
+				for _, tool := range []string{"generate_image", "define_subagent"} {
+					if strings.Contains(card, "\n  - "+tool+"\n") != readable {
+						t.Errorf("readable=%v: %s is wrong in\n%s", readable, tool, card)
 					}
 				}
 			}

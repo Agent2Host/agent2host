@@ -1,11 +1,14 @@
 package adapter
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/agent2host/agent2host/internal/source/skilldoc"
 )
 
 // ErrLoadCheck is a projected Host config the current binary cannot load.
@@ -27,6 +30,9 @@ func LoadCheck(probe ProbeResult, plans Plans) error {
 }
 
 func localLoadCheck(probe ProbeResult, plans Plans) error {
+	if err := checkSkillHeaders(plans.Projection); err != nil {
+		return err
+	}
 	switch probe.HostID {
 	case HostClaudeCode:
 		return checkClaudeProjection(probe, plans)
@@ -39,6 +45,45 @@ func localLoadCheck(probe ProbeResult, plans Plans) error {
 	default:
 		return nil
 	}
+}
+
+func checkSkillHeaders(projection NativeProjectionPlan) error {
+	layout := projection.Layout
+	if layout == nil {
+		return nil // CheckProjectedDelivery requires a layout for every real run.
+	}
+	seen := make(map[string]bool)
+	for _, f := range projection.Files {
+		id, ok := layout.SkillID(f)
+		if !ok {
+			continue
+		}
+		description, included := layout.SkillDescriptions[id]
+		if seen[id] || !included {
+			return fmt.Errorf("%w: unexpected or duplicate %s", ErrLoadCheck, f.RelPath)
+		}
+		// Check both the exact generated shape (no extensions or merges) and
+		// the string values a YAML reader will actually see.
+		if !bytes.HasPrefix(f.Content, skillHeader(id, description)) || !skilldoc.Matches(f.Content, id, description) {
+			return fmt.Errorf("%w: %s frontmatter must contain only the Skill ID as name and the description from system.json", ErrLoadCheck, f.RelPath)
+		}
+		seen[id] = true
+	}
+	for id := range layout.SkillDescriptions {
+		if !seen[id] {
+			return fmt.Errorf("%w: missing SKILL.md for %s", ErrLoadCheck, id)
+		}
+	}
+	return nil
+}
+
+func checkCardDescription(card []byte) error {
+	fields, _ := skilldoc.Split(card)
+	d := fields["description"]
+	if d.ShortTag() != "!!str" || strings.TrimSpace(d.Value) == "" {
+		return fmt.Errorf("%w: role card requires a non-empty description", ErrLoadCheck)
+	}
+	return nil
 }
 
 func checkClaudeProjection(probe ProbeResult, plans Plans) error {
@@ -62,7 +107,13 @@ func checkClaudeProjection(probe ProbeResult, plans Plans) error {
 	if !LaunchArgPresent(plans.Launch.Args, "--strict-mcp-config") || !LaunchArgPresent(plans.Launch.Args, "--mcp-config") {
 		return fmt.Errorf("%w: Claude launch must load only the session's own tool servers", ErrLoadCheck)
 	}
-	return nil
+	name, _ := LaunchArgValue(plans.Launch.Args, "--agent")
+	for _, f := range plans.Projection.Files {
+		if f.Class == DestProjection && f.RelPath == ".claude/agents/"+name+".md" {
+			return checkCardDescription(f.Content)
+		}
+	}
+	return fmt.Errorf("%w: missing Claude role card", ErrLoadCheck)
 }
 
 func checkCodexProjection(probe ProbeResult, plans Plans) error {
@@ -135,7 +186,7 @@ func checkCodexFilesystemOverride(raw []byte, overrides []string) error {
 			}
 			pair := overrides[i+1]
 			i++
-			if strings.Contains(pair, ".filesystem.\"") || strings.Contains(pair, `.filesystem."`) {
+			if strings.Contains(pair, `.filesystem."`) {
 				return fmt.Errorf("%w: Codex filesystem -c keys must not use quoted dotted paths", ErrLoadCheck)
 			}
 			if strings.HasPrefix(pair, wantPrefix) {
@@ -231,6 +282,9 @@ func tomlTablesEqual(a, b map[string]any) bool {
 
 func kiroAgentCard(plans Plans) []byte {
 	for _, f := range plans.Projection.Files {
+		if layout := plans.Projection.Layout; layout != nil && (f.Class != DestNativeHome || f.RelPath != layout.HintsRel) {
+			continue
+		}
 		if strings.HasPrefix(f.RelPath, "agents/") && strings.HasSuffix(f.RelPath, ".json") {
 			return f.Content
 		}
@@ -302,7 +356,8 @@ func checkAntigravityProjection(probe ProbeResult, plans Plans) error {
 		return fmt.Errorf("%w: %v", ErrLoadCheck, err)
 	}
 	perms, _ := doc["permissions"].(map[string]any)
-	return checkAntigravityRoleCard(plans.Projection, agent, StringSetContains(stringList(perms["deny"]), "read_url(*)"))
+	deny := stringList(perms["deny"])
+	return checkAntigravityRoleCard(plans.Projection, agent, StringSetContains(deny, "read_url(*)"), StringSetContains(deny, "read_file(*)"))
 }
 
 func uniqueAntigravitySettings(np NativeProjectionPlan) ([]byte, error) {
@@ -324,7 +379,7 @@ func uniqueAntigravitySettings(np NativeProjectionPlan) ([]byte, error) {
 	return raw, nil
 }
 
-func checkAntigravityRoleCard(np NativeProjectionPlan, agentID string, networkOff bool) error {
+func checkAntigravityRoleCard(np NativeProjectionPlan, agentID string, networkOff, readOff bool) error {
 	want := AntigravityAgentCardRel(agentID)
 	count := 0
 	var card []byte
@@ -344,6 +399,9 @@ func checkAntigravityRoleCard(np NativeProjectionPlan, agentID string, networkOf
 	if count != 1 {
 		return fmt.Errorf("%w: Antigravity role card must appear exactly once", ErrLoadCheck)
 	}
+	if err := checkCardDescription(card); err != nil {
+		return err
+	}
 	head := frontmatter(string(card))
 	if name := AntigravitySessionAgent(agentID); !StringSetContains(head, "name: "+name) {
 		return fmt.Errorf("%w: Antigravity role card name must be %s", ErrLoadCheck, name)
@@ -351,14 +409,19 @@ func checkAntigravityRoleCard(np NativeProjectionPlan, agentID string, networkOf
 	if !StringSetContains(head, AntigravityNoForeignTools) {
 		return fmt.Errorf("%w: Antigravity role card must set %s so other tool servers are not loaded", ErrLoadCheck, AntigravityNoForeignTools)
 	}
-	return checkAntigravityCardTools(string(card), networkOff)
+	return checkAntigravityCardTools(string(card), networkOff, readOff)
 }
 
-func checkAntigravityCardTools(body string, networkOff bool) error {
+func checkAntigravityCardTools(body string, networkOff, readOff bool) error {
 	want := antigravityLoadCheckTools()
+	if !readOff {
+		want = append(want, "generate_image")
+	}
 	subagents := []string{"invoke_subagent", "send_message", "manage_subagents"}
 	if !networkOff {
 		want = append(want, "search_web")
+	}
+	if !networkOff && !readOff {
 		subagents = append(subagents, "define_subagent")
 	}
 	var got []string
@@ -385,7 +448,7 @@ func checkAntigravityCardTools(body string, networkOff bool) error {
 func antigravityLoadCheckTools() []string {
 	return []string{
 		"read_file", "write_file", "edit_file", "list_dir", "grep_search", "find_by_name",
-		"run_command", "manage_task", "schedule", "ask_question", "generate_image",
+		"run_command", "manage_task", "schedule", "ask_question",
 	}
 }
 
@@ -445,9 +508,17 @@ func withoutDisabledServers(overrides []string) []string {
 // because Codex accepts only absolute paths in its permission profile. As at
 // the real launch, only the value after -c is TOML.
 func checkPathTokens(args []string, dir string) []string {
+	return (LaunchPlan{}).checkPathTokens(args, dir)
+}
+
+func (lp LaunchPlan) checkPathTokens(args []string, dir string) []string {
 	out := make([]string, len(args))
 	for i, arg := range args {
-		out[i] = ReplacePathTokens(arg, func(token string, _ TokenForm) (string, bool) {
+		var prefix string
+		if i > 0 && args[i-1] == "-c" {
+			prefix, arg = lp.SplitOverride(arg)
+		}
+		out[i] = prefix + ReplacePathTokens(arg, func(token string, _ TokenForm) (string, bool) {
 			if token == RunIDToken {
 				return "0", true
 			}
@@ -523,7 +594,7 @@ func nativeCodexLoadCheck(probe ProbeResult, plans Plans) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	args := checkPathTokens(append([]string{"features", "list"}, withoutDisabledServers(verified)...), dir)
+	args := plans.Launch.checkPathTokens(append([]string{"features", "list"}, withoutDisabledServers(verified)...), dir)
 	res := runBounded(boundedCommand{Exe: probe.Executable, Args: args, Env: append(checkProcessEnv(), "CODEX_HOME="+dir)})
 	if res.Err != nil {
 		msg := strings.TrimSpace(res.Stderr)

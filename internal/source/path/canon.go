@@ -1,6 +1,7 @@
 package path
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/agent2host/agent2host/internal/source/rule"
@@ -44,6 +45,20 @@ func Canonicalize(authoring string) (string, error) {
 		}
 	}
 	return canonical, nil
+}
+
+// FromHome checks work_root.path_from_home, a folder below the user's home.
+// Its names may use what macOS allows: '/' separates, ':' is reserved. A
+// backslash is legal in a name, but at the start it looks like a root.
+func FromHome(rel string) error {
+	bad := strings.ContainsAny(rel, ":\x00") || strings.HasPrefix(rel, "~") || strings.HasPrefix(rel, `\`)
+	for _, seg := range strings.Split(rel, "/") {
+		bad = bad || seg == "" || seg == "." || seg == ".."
+	}
+	if bad {
+		return rule.Fail("SRC-PATH-REL", fmt.Sprintf("work_root.path_from_home %q", rel))
+	}
+	return nil
 }
 
 // IsCanonicalMember reports whether s is already SRC-PATH-CANON form

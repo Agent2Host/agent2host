@@ -24,7 +24,7 @@ func QuoteTOMLString(s string) string {
 		case '\t':
 			b.WriteString(`\t`)
 		default:
-			if r < 0x20 {
+			if r < 0x20 || r == 0x7f {
 				b.WriteString(fmt.Sprintf(`\u%04x`, r))
 			} else {
 				b.WriteRune(r)

@@ -6,7 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/agent2host/agent2host/internal/adapter"
 	"github.com/agent2host/agent2host/internal/source/decode"
+	srcpath "github.com/agent2host/agent2host/internal/source/path"
+	"github.com/agent2host/agent2host/internal/source/rule"
 )
 
 func TestResolveWorkRootInvocationCwd(t *testing.T) {
@@ -15,16 +18,8 @@ func TestResolveWorkRootInvocationCwd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Path != want && got.Path != cwd {
-		// Abs may not eval; compare cleaned abs
-		abs, _ := filepath.Abs(cwd)
-		if got.Path != abs {
-			t.Fatalf("path %q want %q", got.Path, abs)
-		}
+	if want := realPath(t, cwd); got.Path != want {
+		t.Fatalf("path %q want %q", got.Path, want)
 	}
 	if got.Mode != decode.WorkRootInvocation || !got.Exists {
 		t.Fatalf("%+v", got)
@@ -37,9 +32,92 @@ func TestResolveWorkRootInvocationProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	abs, _ := filepath.Abs(dir)
-	if got.Path != abs {
-		t.Fatalf("path %q want %q", got.Path, abs)
+	if want := realPath(t, dir); got.Path != want {
+		t.Fatalf("path %q want %q", got.Path, want)
+	}
+}
+
+func realPath(t *testing.T, path string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}
+
+// The Host reports its folder without links. A path with one in the middle, on
+// macOS for example /tmp, did not match the rules and the trust list.
+func TestResolveWorkRootInvocationHasNoLinks(t *testing.T) {
+	base := realPath(t, t.TempDir())
+	project := filepath.Join(base, "real", "project")
+	file := filepath.Join(project, "file")
+	mustWriteFile(t, file, []byte("x"))
+	for name, target := range map[string]string{
+		"parent": filepath.Join(base, "real"),
+		"leaf":   project,
+		"broken": filepath.Join(base, "missing"),
+		"file":   file,
+	} {
+		if err := os.Symlink(target, filepath.Join(base, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		given string
+		want  error
+	}{
+		{"parent/project", nil},
+		{"leaf", nil},
+		{"real/project", nil},
+		{"broken", ErrWorkRootMissing},
+		{"real/other", ErrWorkRootMissing},
+		{"file", ErrWorkRootNotDir},
+		{"real/project/file", ErrWorkRootNotDir},
+	} {
+		for _, flag := range []bool{true, false} {
+			given, cwd := filepath.Join(base, tc.given), t.TempDir()
+			if !flag {
+				given, cwd = "", given
+			}
+			got, err := ResolveWorkRoot(decode.WorkRoot{Mode: decode.WorkRootInvocation}, given, cwd, t.TempDir())
+			if !errors.Is(err, tc.want) {
+				t.Errorf("%s: %v, want %v", tc.given, err, tc.want)
+			}
+			if tc.want == nil && got.Path != project {
+				t.Errorf("%s: path %q, want %q", tc.given, got.Path, project)
+			}
+		}
+	}
+}
+
+// These folders hold logins and the files of sessions. A System that names one
+// of them would copy it into the registry.
+func TestSourceMayNotNameAgent2HostFolders(t *testing.T) {
+	home := t.TempDir()
+	check := func(folder string) error {
+		root := filepath.Join(home, folder)
+		mustWriteFile(t, filepath.Join(root, "note.md"), []byte("x"))
+		fsys, err := srcpath.NewFS(root, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fsys.CheckDeclared("note.md", srcpath.RoleOther)
+		return err
+	}
+	for _, folder := range []string{adapter.AuthProfilesDirName, adapter.HostAuthDirName, runsDirName, quarantineDirName, recordsDirName} {
+		if err := check(folder); rule.ID(err) != "SRC-PATH-HARD-DENY" {
+			t.Errorf("%s: %v", folder, err)
+		}
+		if err := check(filepath.Join(folder, "deeper", "folder")); rule.ID(err) != "SRC-PATH-HARD-DENY" {
+			t.Errorf("below %s: %v", folder, err)
+		}
+		if err := check(folder + "-of-the-user"); err != nil {
+			t.Errorf("a folder with a similar name: %v", err)
+		}
+	}
+	if err := check("systems/records"); err != nil {
+		t.Errorf("the same name in another folder: %v", err)
 	}
 }
 

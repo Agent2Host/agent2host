@@ -10,10 +10,11 @@ import (
 	"github.com/agent2host/agent2host/internal/adapter/kiro"
 )
 
+// A run directory can hold secrets, so only its user may open it.
 const (
-	runtimeDirMode  = 0o750
-	runtimeFileMode = 0o640
-	runtimeExecMode = 0o750
+	runtimeDirMode  = 0o700
+	runtimeFileMode = 0o600
+	runtimeExecMode = 0o700
 )
 
 func materialize(p Prepared, plan adapter.NativeProjectionPlan) error {
@@ -36,11 +37,8 @@ func materialize(p Prepared, plan adapter.NativeProjectionPlan) error {
 		if err := rejectExistingSymlink(dest); err != nil {
 			return err
 		}
-		if err := os.WriteFile(dest, f.Content, mode); err != nil {
-			return err
-		}
-		// WriteFile keeps the mode of an existing file; force Plan mode.
-		if err := os.Chmod(dest, mode); err != nil {
+		// A fresh projection never needs to overwrite another file.
+		if err := createFile(dest, f.Content, mode); err != nil {
 			return err
 		}
 	}

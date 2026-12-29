@@ -236,14 +236,16 @@ func PermissionRules(run *space.ResolvedAgentRun, report compatibility.Report) (
 // fails executor construction on agy 1.6.2.
 //
 // No permission rule covers search_web, so an Agent without network access does
-// not get it. It cannot define new subagents either, because each of them gets
-// web search. It can still start copies of itself.
+// not get it. No rule covers the pictures that generate_image opens either, so
+// an Agent without read access does not get that tool. Neither Agent can define
+// new subagents, because each of them gets both tools. It can still start copies
+// of itself.
 //
 // A role that the project or the user set up can bring its own tool servers.
 // No setting keeps the Agent from starting such a role, so subagents are off
 // while there is one.
 func NativeTools(run *space.ResolvedAgentRun, outsideRoles bool) []string {
-	online := !adapter.NetworkDenied(run)
+	online, reads := !adapter.NetworkDenied(run), adapter.FSReadAllowed(run)
 	tools := []string{
 		"read_file",
 		"write_file",
@@ -255,14 +257,16 @@ func NativeTools(run *space.ResolvedAgentRun, outsideRoles bool) []string {
 		"manage_task",
 		"schedule",
 		"ask_question",
-		"generate_image",
+	}
+	if reads {
+		tools = append(tools, "generate_image")
 	}
 	if online {
 		tools = append(tools, "search_web")
 	}
 	if !outsideRoles {
 		tools = append(tools, "invoke_subagent", "send_message", "manage_subagents")
-		if online {
+		if online && reads {
 			tools = append(tools, "define_subagent")
 		}
 	}
@@ -270,16 +274,18 @@ func NativeTools(run *space.ResolvedAgentRun, outsideRoles bool) []string {
 }
 
 func antigravityAgentCard(run *space.ResolvedAgentRun, report compatibility.Report, pctx adapter.ProjectionContext) []byte {
+	card, _ := buildAgentCard(run, report, pctx)
+	return card
+}
+
+func buildAgentCard(run *space.ResolvedAgentRun, report compatibility.Report, pctx adapter.ProjectionContext) ([]byte, adapter.ByteRange) {
 	var b strings.Builder
 	// JSON is also valid YAML, so both lists stay on one line each.
 	list := func(key string, value any) {
 		raw, _ := json.Marshal(value)
 		b.WriteString(key + ": " + string(raw) + "\n")
 	}
-	b.WriteString("---\nname: ")
-	b.WriteString(adapter.YAMLScalar(adapter.AntigravitySessionAgent(run.AgentID)))
-	b.WriteString("\ndescription: ")
-	b.WriteString(adapter.YAMLScalar(run.Description))
+	b.WriteString(adapter.AgentCardHeader(adapter.AntigravitySessionAgent(run.AgentID), run))
 	b.WriteString("\n" + adapter.AntigravityNoForeignTools + "\n")
 	if servers := antigravityCardServers(run, report); len(servers) > 0 {
 		list("mcpServers", servers)
@@ -294,7 +300,9 @@ func antigravityAgentCard(run *space.ResolvedAgentRun, report compatibility.Repo
 		b.WriteString(tool)
 		b.WriteByte('\n')
 	}
-	b.WriteString("---\n\n# ")
+	b.WriteString("---\n")
+	start := b.Len()
+	b.WriteString("\n# ")
 	b.WriteString(adapter.DisplayName(run))
 	b.WriteByte('\n')
 	if body := adapter.CopyContent(run, run.SOP); len(body) > 0 {
@@ -308,16 +316,19 @@ func antigravityAgentCard(run *space.ResolvedAgentRun, report compatibility.Repo
 		b.WriteString(run.Description)
 		b.WriteByte('\n')
 	}
+	literal := adapter.ByteRange{Start: start, End: b.Len()}
 	b.WriteString(skillText)
-	return []byte(b.String())
+	return []byte(b.String()), literal
 }
 
 // antigravityCardFile is the complete role card: the SOP, where the session
 // files are, and which folder to work in.
 func antigravityCardFile(run *space.ResolvedAgentRun, report compatibility.Report, pctx adapter.ProjectionContext) adapter.ProjectionFile {
 	rel := AgentCardRel(run.AgentID)
+	body, literal := buildAgentCard(run, report, pctx)
 	card := []adapter.ProjectionFile{{
-		RelPath: rel, Class: adapter.DestProjection, Content: antigravityAgentCard(run, report, pctx), FromContent: run.AgentSpec,
+		RelPath: rel, Class: adapter.DestProjection, Content: body, FromContent: run.AgentSpec,
+		Verbatim: []adapter.ByteRange{literal},
 	}}
 	card = adapter.AppendSessionFileHints(card, []string{rel}, run, report, true)
 	card = adapter.AppendOwnFiles(card, []string{rel}, run, report)

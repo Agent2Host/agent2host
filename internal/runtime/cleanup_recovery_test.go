@@ -15,46 +15,28 @@ import (
 func TestInvalidateSystemKeepsRecordWhenRunDeleteFailsThenRetrySucceeds(t *testing.T) {
 	home := t.TempDir()
 	sys := "dev-studio"
-	runID := "delfail-run-0001"
+	runID := "deadbeef00000001"
 	root := filepath.Join(home, "runs", runID)
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(root, begunMarkName), []byte("1\n"))
 	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("keep-until-retry\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(home, "records"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body, _ := json.Marshal(Record{RunID: runID, SystemID: sys, AgentID: "release-notes"})
-	if err := os.WriteFile(recordPath(home, runID), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	otherID := "other-sys-run-0001"
+	mustWriteJSON(t, recordPath(home, runID), sampleRunRecord(runID, sys))
+	otherID := "deadbeef00000002"
 	otherRoot := filepath.Join(home, "runs", otherID)
-	if err := os.MkdirAll(otherRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	otherBody, _ := json.Marshal(Record{RunID: otherID, SystemID: "ops-desk", AgentID: "runbook-writer"})
-	if err := os.WriteFile(recordPath(home, otherID), otherBody, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(otherRoot, begunMarkName), []byte("1\n"))
+	mustWriteJSON(t, recordPath(home, otherID), sampleRunRecord(otherID, "ops-desk"))
 	unknown := filepath.Join(home, "runs", "unknown-run")
 	if err := os.MkdirAll(unknown, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	liveID := "live-run-id-0002"
+	liveID := "deadbeef00000003"
 	liveRoot := filepath.Join(home, "runs", liveID)
-	if err := os.MkdirAll(liveRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(liveRoot, begunMarkName), []byte("1\n"))
 	if err := os.WriteFile(filepath.Join(liveRoot, "live.lock"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	liveBody, _ := json.Marshal(Record{RunID: liveID, SystemID: sys, AgentID: "release-notes"})
-	if err := os.WriteFile(recordPath(home, liveID), liveBody, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, recordPath(home, liveID), sampleRunRecord(liveID, sys))
 
 	runs := filepath.Join(home, "runs")
 	if err := os.Chmod(runs, 0o555); err != nil {
@@ -104,6 +86,46 @@ func TestInvalidateSystemKeepsRecordWhenRunDeleteFailsThenRetrySucceeds(t *testi
 	}
 	if _, err := os.Stat(otherRoot); err != nil {
 		t.Fatal("other system run dir must stay after retry")
+	}
+}
+
+// The id in a record names the folder to delete. A damaged record once deleted
+// the files of every session, and with "../space" the whole registry.
+func TestInvalidateSystemIgnoresAFolderFromADamagedRecord(t *testing.T) {
+	for file, id := range map[string]string{
+		"damaged-1.json": "",
+		"damaged-2.json": ".",
+		"damaged-3.json": "..",
+		"damaged-4.json": "../space",
+		"damaged-5.json": "other",
+		"damaged-6.json": "other/workspace",
+		"damaged-7.json": "damaged-7/../other",
+		".json":          "",
+		"..json":         ".",
+		"...json":        "..",
+	} {
+		home := t.TempDir()
+		kept := []string{
+			filepath.Join(home, "space", "registry.json"),
+			filepath.Join(home, "runs", "other", "workspace", "file"),
+			filepath.Join(home, "records", "other.json"),
+		}
+		for _, path := range kept {
+			mustWriteFile(t, path, []byte("{}"))
+		}
+		record := filepath.Join(home, "records", file)
+		mustWriteJSON(t, record, sampleRunRecord(id, "demo"))
+		if err := InvalidateSystem(home, "demo"); err != nil {
+			t.Errorf("%s with id %q: %v", file, id, err)
+		}
+		for _, path := range kept {
+			if _, err := os.Stat(path); err != nil {
+				t.Errorf("%s with id %q deleted %s", file, id, path)
+			}
+		}
+		if _, err := os.Stat(record); err != nil {
+			t.Errorf("%s with id %q: cannot prove ownership of the damaged file: %v", file, id, err)
+		}
 	}
 }
 

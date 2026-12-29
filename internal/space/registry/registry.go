@@ -160,7 +160,9 @@ func (r *Registry) read() (*Document, error) {
 		return nil, fail(KindCorrupt, err.Error())
 	}
 	if doc.Systems == nil {
-		doc.Systems = map[string]Record{}
+		// Agent2Host always writes the list. Read as an empty one, the next
+		// register would replace whatever this file is.
+		return nil, fail(KindCorrupt, `registry.json has no "systems"`)
 	}
 	for id, rec := range doc.Systems {
 		if err := validRecord(id, rec); err != nil {

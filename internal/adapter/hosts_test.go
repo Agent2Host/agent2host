@@ -762,6 +762,24 @@ func TestKiroV3ProjectionUsesPermissionsAndSandbox(t *testing.T) {
 	if !strings.Contains(body, `"permissions"`) || strings.Contains(body, `"toolsSettings"`) {
 		t.Fatalf("V3 agent must use permissions, not toolsSettings:\n%s", body)
 	}
+	// Agent2Host's own check of the path does not run there.
+	var agent struct {
+		Permissions struct {
+			Rules []struct{ Capability, Effect string }
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &agent); err != nil {
+		t.Fatal(err)
+	}
+	var writes []string
+	for _, rule := range agent.Permissions.Rules {
+		if rule.Capability == "fs_write" {
+			writes = append(writes, rule.Effect)
+		}
+	}
+	if len(writes) != 1 || writes[0] != "ask" {
+		t.Fatalf("Kiro 3.x must ask before each write, got %v:\n%s", writes, body)
+	}
 	sandbox := fileBody(np.Files, kiro.SandboxRel)
 	if !strings.Contains(sandbox, `"DEFAULT_ALLOWED"`) {
 		t.Fatalf("V3 network allow must open sandbox network:\n%s", sandbox)

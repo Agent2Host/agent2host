@@ -73,7 +73,8 @@ func (a *claudeCodeAdapter) Project(run *space.ResolvedAgentRun, probe adapter.P
 	lp.Secrets = claudeSecretRefs(run, report)
 	files = adapter.MarkExecutableFiles(files, run)
 	np := adapter.NativeProjectionPlan{HostID: adapter.HostClaudeCode, Files: files, Layout: &adapter.DeliveryLayout{
-		SOPRel: cardRel, SkillsDir: SkillsDirRel, HintsRel: cardRel,
+		SkillDescriptions: adapter.IncludedSkillDescriptions(run, report),
+		SOPRel:            cardRel, SkillsDir: SkillsDirRel, HintsRel: cardRel,
 		HooksRel: SettingsRel, MCPRel: MCPRel,
 	}}
 	intent := claudeIntent(run, probe)

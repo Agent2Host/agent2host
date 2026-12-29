@@ -87,6 +87,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return cmdVersion(f.jsonOut, stdout, stderr)
 	}
 	home, err := resolveHome(f.home)
+	if err == nil {
+		err = runtime.ValidateHome(home)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return ExitPrecondition
@@ -259,33 +262,24 @@ type parsed struct {
 func parseArgs(args []string) (parsed, error) {
 	var f parsed
 	var pos []string
+	values := map[string]*string{"--home": &f.home, "--host": &f.host, "--project": &f.project}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		name, value, joined := strings.Cut(a, "=")
+		if target, ok := values[name]; ok {
+			if !joined && i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			// An empty value is often an unset variable in a script. Without
+			// this, the command would go on with the user's own folder.
+			if value == "" {
+				return parsed{}, fmt.Errorf("missing %s value", name)
+			}
+			*target = value
+			continue
+		}
 		switch {
-		case a == "--home":
-			if i+1 >= len(args) {
-				return parsed{}, fmt.Errorf("missing --home value")
-			}
-			i++
-			f.home = args[i]
-		case strings.HasPrefix(a, "--home="):
-			f.home = strings.TrimPrefix(a, "--home=")
-		case a == "--host":
-			if i+1 >= len(args) {
-				return parsed{}, fmt.Errorf("missing --host value")
-			}
-			i++
-			f.host = args[i]
-		case strings.HasPrefix(a, "--host="):
-			f.host = strings.TrimPrefix(a, "--host=")
-		case a == "--project":
-			if i+1 >= len(args) {
-				return parsed{}, fmt.Errorf("missing --project value")
-			}
-			i++
-			f.project = args[i]
-		case strings.HasPrefix(a, "--project="):
-			f.project = strings.TrimPrefix(a, "--project=")
 		case a == "--help", a == "-h":
 			f.printHelp = true
 		case a == "--version":
@@ -401,7 +395,7 @@ func open(home string) (*space.Space, error) {
 	return space.Open(home)
 }
 
-func resolveAndPrintWorkRoot(run *space.ResolvedAgentRun, project string, stderr io.Writer) (runtime.WorkRootResolution, error) {
+func resolveAndPrintWorkRoot(run *space.ResolvedAgentRun, home, project string, stderr io.Writer) (runtime.WorkRootResolution, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return runtime.WorkRootResolution{}, err
@@ -414,6 +408,9 @@ func resolveAndPrintWorkRoot(run *space.ResolvedAgentRun, project string, stderr
 	if err != nil {
 		return runtime.WorkRootResolution{}, err
 	}
+	if err := runtime.CheckWorkRootOutsideHome(home, res.Path); err != nil {
+		return runtime.WorkRootResolution{}, err
+	}
 	if res.Mode == decode.WorkRootFixed && !res.Exists {
 		fmt.Fprintf(stderr, "This Agent System will use or create:\n%s\n", res.Path)
 	} else {
@@ -422,11 +419,12 @@ func resolveAndPrintWorkRoot(run *space.ResolvedAgentRun, project string, stderr
 	return res, nil
 }
 
-// withSession tells the preflight where the Host will start and whose home it
-// uses. check and run must look at the same places.
+// withSession tells the preflight where the Host will start, whose home it uses
+// and where its input comes from. check and run must look at the same things.
 func withSession(pctx adapter.ProjectionContext, root runtime.WorkRootResolution) adapter.ProjectionContext {
 	pctx.SessionWorkRoot = root.Path
 	pctx.UserHome, _ = os.UserHomeDir()
+	pctx.PipedInput = !stdinIsTTY()
 	return pctx
 }
 
@@ -571,7 +569,7 @@ func cmdCheck(home, target, host, project string, requireStrictRead, jsonOut boo
 		return exitSpaceOrRegistry(err)
 	}
 	policy := adapter.RunPolicy{RequireStrictRead: requireStrictRead}
-	workRoot, err := resolveAndPrintWorkRoot(run, project, stderr)
+	workRoot, err := resolveAndPrintWorkRoot(run, home, project, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitWorkRoot(err)
@@ -635,26 +633,25 @@ func cmdRun(home, target string, nativeArgs []string, host, project string, requ
 		printErr(stderr, err)
 		return exitSpaceOrRegistry(err)
 	}
+	// A proposed project may itself be under runs/. Refuse it before recovery
+	// can remove any files, even if the user accepts all warnings.
+	root, err := resolveAndPrintWorkRoot(run, home, project, stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitWorkRoot(err)
+	}
 	recovered, err := runtime.RecoverLeftovers(home)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return ExitPrecondition
 	}
-	for _, id := range recovered.Quarantined {
-		fmt.Fprintf(stderr, "A previous run could not be cleaned safely and was set aside (%s). Use a2h clean --quarantine to delete it.\n", id)
-	}
-	root, err := resolveAndPrintWorkRoot(run, project, stderr)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return exitWorkRoot(err)
-	}
+	printSetAside(stderr, recovered.Quarantined)
 	pctx, reserved, err := runtime.PrepareContext(home, root.Path, runtime.ContextRun)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return ExitPrecondition
 	}
 	pctx = withSession(pctx, root)
-	pctx.PipedInput = !stdinIsTTY()
 	auth, report, err := AuthorizeExecute(AuthorizeOpts{
 		Registry:          checkHosts,
 		Host:              host,
@@ -678,10 +675,18 @@ func cmdRun(home, target string, nativeArgs []string, host, project string, requ
 					printReportRefusalReasons(stderr, report)
 				}
 			}
-		} else if !jsonOut {
+		} else if jsonOut {
+			// There is no report to print, so the reason is all there is.
+			fmt.Fprintln(stderr, err)
+		} else {
 			renderRunAuthorizationFailure(stdout, stderr, report, err, verbose)
 		}
 		return exitAuthorize(err)
+	}
+	// The user may have paused at the approval prompt.
+	if err := runtime.ValidateHome(home); err != nil {
+		fmt.Fprintln(stderr, err)
+		return ExitPrecondition
 	}
 	root, err = runtime.EnsureWorkRoot(root)
 	if err != nil {
@@ -775,6 +780,7 @@ func cmdClean(home string, opts runtime.CleanOpts, jsonOut bool, stdout, stderr 
 		}
 		return ExitPrecondition
 	}
+	printSetAside(stderr, res.Quarantined)
 	if opts.HostState && !opts.DryRun && len(res.Paths) > 0 {
 		fmt.Fprintln(stderr, "Deleted Agent2Host's saved Host state copy only. This does not sign you out of the Host product.")
 	}
@@ -794,6 +800,12 @@ func cmdClean(home string, opts runtime.CleanOpts, jsonOut bool, stdout, stderr 
 	}
 	fmt.Fprintf(stdout, "deleted %d items\n", len(res.Paths))
 	return ExitOK
+}
+
+func printSetAside(stderr io.Writer, runs []string) {
+	for _, id := range runs {
+		fmt.Fprintf(stderr, "A previous run could not be cleaned safely and was set aside (%s). Use a2h clean --quarantine to delete it.\n", id)
+	}
 }
 
 var stdinIsTTY = func() bool { return isTerminal(os.Stdin) }

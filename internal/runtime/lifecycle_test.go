@@ -7,6 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,17 +23,8 @@ func TestCleanDefaultSkipsRegistryHostStateQuarantine(t *testing.T) {
 	mustWriteFile(t, filepath.Join(home, adapter.AuthProfilesDirName, "claude-code", "keep"), []byte("login"))
 	q := filepath.Join(home, quarantineDirName, "bad-run")
 	mustWriteFile(t, filepath.Join(q, "secret"), []byte("x"))
-	left := filepath.Join(home, runsDirName, "old")
-	if err := os.MkdirAll(left, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := markRun(left, recoveredMarkName); err != nil {
-		t.Fatal(err)
-	}
-	unsafe := filepath.Join(home, runsDirName, "unsafe")
-	if err := os.MkdirAll(unsafe, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	left := crashedRun(t, home).Root
+	starting := makeLegacyRunDirs(t, home, "0123456789abcdef")
 	res, err := Clean(home, CleanOpts{})
 	if err != nil {
 		t.Fatal(err)
@@ -49,40 +44,142 @@ func TestCleanDefaultSkipsRegistryHostStateQuarantine(t *testing.T) {
 	if _, err := os.Stat(left); err == nil {
 		t.Fatal("default clean must delete leftover run")
 	}
-	if _, err := os.Stat(unsafe); err != nil {
-		t.Fatal("default clean must keep unrecovered leftover")
+	if _, err := os.Stat(starting); err != nil {
+		t.Fatal("default clean must keep a run that is still starting")
 	}
 }
 
 func TestCleanDryRunDoesNotMutate(t *testing.T) {
 	home := t.TempDir()
-	left := filepath.Join(home, runsDirName, "old")
-	if err := os.MkdirAll(left, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := markRun(left, recoveredMarkName); err != nil {
-		t.Fatal(err)
-	}
+	p := crashedRun(t, home)
 	res, err := Clean(home, CleanOpts{DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Paths) != 1 {
+	if len(res.Paths) != 1 || res.Paths[0] != p.Root {
 		t.Fatalf("paths %v", res.Paths)
 	}
-	if _, err := os.Stat(left); err != nil {
-		t.Fatal("dry-run must leave leftover run")
+	if body, err := os.ReadFile(crashedSecretFile(p)); err != nil || !strings.Contains(string(body), crashedSecret) {
+		t.Fatalf("dry-run must leave the leftover run as it is: %q %v", body, err)
+	}
+}
+
+const crashedSecret = "fake-secret-0123456789"
+
+func crashedSecretFile(p Prepared) string {
+	return filepath.Join(p.Private, "host-config", "mcp.json")
+}
+
+// crashedRun leaves what a session leaves when it and its Host are killed.
+func crashedRun(t *testing.T, home string) Prepared {
+	t.Helper()
+	p := runWithSecret(t, home)
+	simulateCrashedLock(t, p)
+	return p
+}
+
+// runWithSecret is a live run that has a file with a secret, and its baseline.
+func runWithSecret(t *testing.T, home string) Prepared {
+	t.Helper()
+	p, err := Prepare(home, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := adapter.NativeProjectionPlan{Files: []adapter.ProjectionFile{{
+		RelPath: "host-config/mcp.json", Class: adapter.DestHostPrivate,
+		Content: []byte(`{"T":"` + adapter.SecretPlaceholder("T") + `"}`),
+	}}}
+	if err := errors.Join(materialize(p, plan), persistSecretBaselines(p, plan), overlaySecrets(p, plan, map[string]string{"T": crashedSecret}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(crashedSecretFile(p)); err != nil || !strings.Contains(string(body), crashedSecret) {
+		t.Fatalf("the fixture must hold a secret: %q %v", body, err)
+	}
+	return p
+}
+
+// A leftover with a secret must not wait for the next session: clean is the
+// command that the documentation names for it.
+func TestCleanTreatsLeftoversLikeTheNextRun(t *testing.T) {
+	home := t.TempDir()
+	left, stuck, live := runWithSecret(t, home), runWithSecret(t, home), runWithSecret(t, home)
+	// The secret of this one cannot be removed, because the folder is gone.
+	if err := errors.Join(os.RemoveAll(stuck.Private), os.WriteFile(stuck.Private, []byte("not-a-directory"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	simulateCrashedLock(t, left)
+	simulateCrashedLock(t, stuck)
+	unmarked := makeLegacyRunDirs(t, home, "0123456789abcdef")
+	mustWriteFile(t, filepath.Join(unmarked, "file"), []byte("x"))
+	long := time.Now().Add(-2 * startGrace)
+	if err := os.Chtimes(unmarked, long, long); err != nil {
+		t.Fatal(err)
+	}
+
+	planned, err := Clean(home, CleanOpts{DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{left.Root, stuck.Root, unmarked}
+	sort.Strings(want)
+	if !slices.Equal(planned.Paths, want) {
+		t.Fatalf("planned %v, want %v", planned.Paths, want)
+	}
+	res, err := Clean(home, CleanOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{left.Root, unmarked}
+	sort.Strings(want)
+	if !slices.Equal(res.Paths, want) || !slices.Equal(res.Quarantined, []string{stuck.RunID}) {
+		t.Fatalf("deleted %v and set aside %v, want %v and %s", res.Paths, res.Quarantined, want, stuck.RunID)
+	}
+	for _, gone := range []string{left.Root, stuck.Root, unmarked} {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", gone, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(quarantineDir(home), stuck.RunID)); err != nil {
+		t.Errorf("a run that cannot be cleaned must go to quarantine: %v", err)
+	}
+	if body, err := os.ReadFile(crashedSecretFile(live)); err != nil || !strings.Contains(string(body), crashedSecret) {
+		t.Errorf("a live run lost its files: %q %v", body, err)
+	}
+}
+
+// The same with a session that is really killed.
+func TestCleanAfterAKilledSession(t *testing.T) {
+	s := startSession(t, "", "touch ready; while :; do sleep 0.05; done", nil)
+	if res, err := Clean(s.home, CleanOpts{}); err != nil || len(res.Paths) != 0 {
+		t.Fatalf("a running session: %v %v", res.Paths, err)
+	}
+	if err := syscall.Kill(-s.pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	s.next()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		res, err := Clean(s.home, CleanOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Paths) == 1 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("clean does not see the leftover of a killed session")
+		}
+	}
+	if left, err := os.ReadDir(runsDir(s.home)); err != nil || len(left) != 0 {
+		t.Fatalf("run folders left: %v %v", left, err)
 	}
 }
 
 func TestCleanQuarantineOnly(t *testing.T) {
 	home := t.TempDir()
-	q := filepath.Join(home, quarantineDirName, "bad-run")
+	q := filepath.Join(home, quarantineDirName, "0123456789abcdef")
+	mustWriteFile(t, filepath.Join(q, "begun"), []byte("1\n"))
 	mustWriteFile(t, filepath.Join(q, "secret"), []byte("x"))
-	left := filepath.Join(home, runsDirName, "old")
-	if err := os.MkdirAll(left, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	left := crashedRun(t, home).Root
 	res, err := Clean(home, CleanOpts{Quarantine: true})
 	if err != nil {
 		t.Fatal(err)
@@ -154,10 +251,12 @@ func TestCleanHostStateRequiresHost(t *testing.T) {
 
 func TestCleanHostStateDeletesOnlyThatHostCopy(t *testing.T) {
 	home := t.TempDir()
-	keep := filepath.Join(home, adapter.AuthProfilesDirName, "claude-code", "keep")
-	other := filepath.Join(home, adapter.AuthProfilesDirName, "codex", "keep")
+	keep := filepath.Join(home, adapter.AuthProfilesDirName, "claude-code", "anthropic--claude-config-dir", "keep")
+	other := filepath.Join(home, adapter.AuthProfilesDirName, "codex", "openai--codex-home", "keep")
+	unknown := filepath.Join(home, adapter.AuthProfilesDirName, "claude-code", "my-files", "keep")
 	mustWriteFile(t, keep, []byte("claude"))
 	mustWriteFile(t, other, []byte("codex"))
+	mustWriteFile(t, unknown, []byte("mine"))
 	res, err := Clean(home, CleanOpts{HostState: true, Host: "claude-code"})
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +269,9 @@ func TestCleanHostStateDeletesOnlyThatHostCopy(t *testing.T) {
 	}
 	if _, err := os.Stat(other); err != nil {
 		t.Fatal("other Host state must stay")
+	}
+	if _, err := os.Stat(unknown); err != nil {
+		t.Fatal("unrelated files next to the profile must stay")
 	}
 }
 
@@ -307,18 +409,18 @@ func TestRecoverLeftoversQuarantinesFailedRestore(t *testing.T) {
 	}
 }
 
-func TestCleanDefaultSkipsUnrecoveredRun(t *testing.T) {
+func TestCleanSkipsARunThatIsStillStarting(t *testing.T) {
 	home := t.TempDir()
-	unsafe := filepath.Join(home, runsDirName, "leaked")
-	mustWriteFile(t, filepath.Join(unsafe, "secret"), []byte("still-here"))
+	starting := makeLegacyRunDirs(t, home, "0123456789abcdef")
+	mustWriteFile(t, filepath.Join(starting, "file"), []byte("still-here"))
 	res, err := Clean(home, CleanOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.Paths) != 0 {
-		t.Fatalf("unrecovered leftover must not be deleted, paths %v", res.Paths)
+		t.Fatalf("a starting run must not be deleted, paths %v", res.Paths)
 	}
-	if _, err := os.Stat(filepath.Join(unsafe, "secret")); err != nil {
+	if _, err := os.Stat(filepath.Join(starting, "file")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -395,14 +497,21 @@ func TestExecuteWipeFailureIsNotSuccess(t *testing.T) {
 	if _, err := os.Stat(p.Root); err != nil {
 		t.Fatal("wipe+quarantine failure must keep the run dir")
 	}
+	wantCleaned(t, home, p)
+}
+
+// wantCleaned checks that clean finishes what the run itself could not.
+func wantCleaned(t *testing.T, home string, p Prepared) {
+	t.Helper()
 	res, err := Clean(home, CleanOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range res.Paths {
-		if path == p.Root {
-			t.Fatal("default clean must not delete unrecovered secret debris")
-		}
+	if len(res.Paths) != 1 || res.Paths[0] != p.Root {
+		t.Fatalf("clean must handle a run that failed to clean up, paths %v", res.Paths)
+	}
+	if _, err := os.Lstat(p.Root); !os.IsNotExist(err) {
+		t.Fatalf("the run dir is still there: %v", err)
 	}
 }
 
@@ -435,15 +544,7 @@ func TestExecuteDeleteFailureIsNotSuccess(t *testing.T) {
 	if runHasMark(p.Root, "finalized") {
 		t.Fatal("kept debris must not be marked finalized")
 	}
-	res, err := Clean(home, CleanOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range res.Paths {
-		if path == p.Root {
-			t.Fatal("default clean must not delete a run that failed to finalize")
-		}
-	}
+	wantCleaned(t, home, p)
 }
 
 func TestExecuteOverlayWipeFailureKeepsDebris(t *testing.T) {
@@ -499,31 +600,24 @@ func TestExecuteOverlayWipeFailureKeepsDebris(t *testing.T) {
 	if !bytes.Contains(body, []byte("secret-xyz")) {
 		t.Fatalf("first overlay must have written the secret before the later file failed: %s", body)
 	}
-	res, err := Clean(home, CleanOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range res.Paths {
-		if path == p.Root {
-			t.Fatal("default clean must not delete unrecovered secret debris")
-		}
-	}
+	wantCleaned(t, home, p)
 }
 
 func TestExpiredRecordsAreCleaned(t *testing.T) {
 	home := t.TempDir()
-	old := Record{RunID: "old", SystemID: "s", RecordedAt: time.Now().UTC().Add(-40 * 24 * time.Hour).Format(time.RFC3339)}
-	fresh := Record{RunID: "new", SystemID: "s", RecordedAt: time.Now().UTC().Format(time.RFC3339)}
-	mustWriteJSON(t, recordPath(home, "old"), old)
-	mustWriteJSON(t, recordPath(home, "new"), fresh)
+	old := sampleRunRecord("1234567890abcdef", "s")
+	old.RecordedAt = time.Now().UTC().Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := sampleRunRecord("fedcba0987654321", "s")
+	mustWriteJSON(t, recordPath(home, old.RunID), old)
+	mustWriteJSON(t, recordPath(home, fresh.RunID), fresh)
 	res, err := Clean(home, CleanOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(recordPath(home, "old")); err == nil {
+	if _, err := os.Stat(recordPath(home, old.RunID)); err == nil {
 		t.Fatal("expired record must go")
 	}
-	if _, err := os.Stat(recordPath(home, "new")); err != nil {
+	if _, err := os.Stat(recordPath(home, fresh.RunID)); err != nil {
 		t.Fatal("fresh record must stay")
 	}
 	if len(res.Paths) != 1 {

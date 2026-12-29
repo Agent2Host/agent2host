@@ -196,6 +196,39 @@ func TestSkillCollectionDuplicatePaths(t *testing.T) {
 	}
 }
 
+// run refuses such a folder. register must say so, not the user who later
+// starts the Agent.
+func TestFixedWorkFolderIsCheckedAtRegister(t *testing.T) {
+	for rel, ok := range map[string]bool{
+		"Documents/notes":             true,
+		"Desktop/Arts & Culture (~1)": true,
+		"Desktop/Tech@Crossroads/七夕":  true,
+		`a\b`:                         true,
+		"...":                         true,
+		"":                            false,
+		"~":                           false,
+		"~/notes":                     false,
+		"~someone/notes":              false,
+		"/notes":                      false,
+		`\notes`:                      false,
+		"notes/":                      false,
+		"a//b":                        false,
+		"./notes":                     false,
+		"../notes":                    false,
+		"a/../b":                      false,
+		"a:b":                         false,
+		"a\x00b":                      false,
+	} {
+		sys := &decode.SystemSource{WorkRoot: &decode.WorkRoot{Mode: decode.WorkRootFixed, PathFromHome: rel}}
+		if err := graph.System(sys); (err == nil) != ok || !ok && rule.ID(err) != "SRC-PATH-REL" {
+			t.Errorf("%q: %v", rel, err)
+		}
+	}
+	if err := graph.System(&decode.SystemSource{WorkRoot: &decode.WorkRoot{Mode: decode.WorkRootInvocation}}); err != nil {
+		t.Errorf("a System for the current folder: %v", err)
+	}
+}
+
 func TestSkillDuplicateMCPToolRef(t *testing.T) {
 	tools := []decode.MCPToolRef{
 		{ServerID: "example-mcp", ToolName: "search_policy"},
