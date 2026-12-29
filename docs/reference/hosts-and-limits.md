@@ -65,7 +65,7 @@ a2h run dev-studio/release-notes --host grok --project /absolute/path/to/project
 - **Credentials.** Treat MCP and hook credentials as visible to the host process and potentially to other tools in the same session. Grok reserves environment names such as `GROK_HOME` and `XAI_API_KEY`. Choose a different name for a tool credential.
 - **Permissions.** Ordinary reads can reach outside the project. Grok can read project instructions even with file tools disabled. Agent2Host refuses `filesystem.read: []`. The session requests confirmation for shell commands even when an Agent permits fewer prompts. Editing files can also require approval. Support for [confirmation before each shell command](../guides/permissions-and-safety.md#shell-approvals) depends on the exact Grok build. Even with network access denied, programs that ignore proxy settings on macOS can still connect. See [Permissions and safety](../guides/permissions-and-safety.md#network-permission).
 - **Interactive use.** `--json` changes the Agent2Host report format. This adapter does not use `grok -p` or enforce a final JSON schema, so required output validation prevents launch.
-- **Ending a session.** Save anything you need before exiting. Grok may suggest a resume command, but Agent2Host removes the temporary session on exit. Use `a2h run` again to start a new session.
+- **Ending a session.** In tests with Grok Build CLI 2.0.25 on macOS, `Ctrl-Z` left the session running. Save your work and press `Ctrl-C` twice at the Grok prompt to exit. Grok may suggest a resume command, but Agent2Host removes the temporary session on exit. Use `a2h run` again to start a new session.
 
 ## Running Antigravity CLI from a script
 
