@@ -2,8 +2,8 @@ package path
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -63,9 +63,11 @@ func CheckOutputSchema(raw []byte) error {
 }
 
 func mapOutErr(err error) error {
-	msg := err.Error()
-	if strings.Contains(msg, "remote schema") || strings.Contains(msg, "http://") || strings.Contains(msg, "https://") {
-		return rule.Fail("SRC-OUT-REF", msg)
+	// A validation error can mention the meta-schema URL even when the
+	// schema has no references. Only a failed lookup reached denyRemote.
+	var load *jsonschema.LoadURLError
+	if errors.As(err, &load) {
+		return rule.Fail("SRC-OUT-REF", err.Error())
 	}
-	return rule.Fail("SRC-OUT-META", msg)
+	return rule.Fail("SRC-OUT-META", err.Error())
 }
