@@ -73,3 +73,16 @@ func TestOutputSchemaRefs(t *testing.T) {
 		}
 	}
 }
+
+func TestOutputSchemaMetaErrors(t *testing.T) {
+	for _, raw := range []string{
+		`{"type":"bogus"}`,
+		`{"type":17}`,
+		`{"type":"object","required":true}`,
+	} {
+		err := path.CheckOutputSchema([]byte(raw))
+		if rule.ID(err) != "SRC-OUT-META" {
+			t.Errorf("%s: expected SRC-OUT-META, got %v", raw, err)
+		}
+	}
+}
