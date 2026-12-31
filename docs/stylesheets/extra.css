@@ -186,6 +186,17 @@
   border-radius: 0.45rem;
 }
 
+.md-typeset .md-button--primary,
+.md-typeset .md-button--primary:is(:focus, :hover) {
+  color: #ffffff;
+  background-color: #5468ff;
+  border-color: #5468ff;
+}
+
+.md-typeset .md-button--primary:is(:focus, :hover) {
+  filter: brightness(0.92);
+}
+
 .md-typeset .md-button:not(.md-button--primary) {
   color: var(--md-default-fg-color);
   border-color: color-mix(in srgb, var(--md-default-fg-color) 28%, transparent);

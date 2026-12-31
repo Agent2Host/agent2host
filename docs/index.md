@@ -3,12 +3,26 @@ hide:
   - navigation
 ---
 
-# Define once. Run natively.
+# Write your agent once. Know what each host can enforce.
 
-<p class="a2h-lead">Agent2Host lets you define one complete Agent System, register an exact local snapshot, and run one named Agent in Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI.</p>
+<p class="a2h-lead">Run the same Agent in Claude Code, Codex, Kiro, Antigravity CLI, or Grok Build CLI. Before it starts, Agent2Host shows which of its rules that host can keep, and refuses when a required one cannot be met.</p>
 
 [Install Agent2Host](getting-started/install.md){ .md-button .md-button--primary }
 [Run your first Agent](getting-started/first-run.md){ .md-button }
+
+## One Agent, five hosts, three different answers
+
+The example Agent `ops-desk/deploy-guard` reviews deployments and must not change anything, so it requires a read-only sandbox. This is what `a2h check` answered for each host:
+
+| Host | Answer | Why |
+| --- | --- | --- |
+| Codex | Ready to run | The required sandbox is available. Command rules you saved in Codex can still bypass it. |
+| Claude Code | Review limits | Some tools may still reach the network. |
+| Grok Build CLI | Review limits | Programs that ignore proxy settings can still connect. The project needs your trust. |
+| Kiro | **Cannot run** | It cannot provide the required sandbox. |
+| Antigravity CLI | **Cannot run** | The required sandbox cannot be verified. |
+
+A copied prompt or skill has no such check. Checked with alpha.7 on macOS, using Codex 0.180.0, Claude Code 2.1.358, Grok 2.0.25, Kiro 2.21.0, and Antigravity CLI 1.6.6. Your versions and settings can change the result.
 
 ## What Agent2Host does
 
@@ -104,12 +118,13 @@ Agent2Host does not install, authenticate, or update these hosts. See the full [
 
 ## Public alpha limitations
 
-Agent2Host is pre-release software. Before using it for sensitive work, know these limits:
+Agent2Host is pre-release software. The current release is `0.1.0-alpha.7`. Before using it for sensitive work, know these limits:
 
 - Agent2Host does not guarantee that every supported host can strictly limit reads; an ordinary `run` may allow reads outside the work root;
 - hosts can represent the same permission request differently, and an unverified restriction is shown as a warning rather than a guarantee;
 - launch admission depends on capabilities discovered from the installed host; a version outside the historically verified family is a warning;
-- Agent2Host does not preserve a host conversation between separate runs.
+- Agent2Host does not preserve a host conversation between separate runs;
+- each session runs one Agent.
 
 [Read all supported hosts and limitations →](reference/hosts-and-limits.md)
 

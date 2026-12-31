@@ -1,7 +1,7 @@
 site_name: Agent2Host
 exclude_docs: |
   multi-agents version/
-site_description: Define an Agent System once, then check and run a named agent in a native host.
+site_description: Write your agent once. Run it in Claude Code, Codex, Kiro, Antigravity CLI, or Grok Build CLI, and see which rules each host can keep before it starts.
 site_url: https://agent2host.github.io/agent2host/
 repo_name: Agent2Host/agent2host
 repo_url: https://github.com/Agent2Host/agent2host

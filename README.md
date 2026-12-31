@@ -1,12 +1,44 @@
 # Agent2Host
 
-You already use Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI — or you are about to. You want one agent (who it is, how it works, what it must not do, where it works) that you can open in any of those hosts without rewriting the setup each time. The host keeps its own tools. The Agent declares access scope.
+**Write your agent once. Run it in Claude Code, Codex, Kiro, Antigravity CLI, or Grok Build CLI. Before it starts, see which of its rules that host can keep.**
 
-Agent2Host does that. You write the agent as a folder, register a snapshot on this machine, check that the host you picked can honor the rules, then Agent2Host starts **that host's own process** with your existing login and [session settings](docs/concepts/native-hosts.md).
+An agent is more than a prompt. It has a procedure, skills, tools, hooks, and limits on what it may touch. Every host wants those in a different format and enforces them differently. Agent2Host keeps them in one folder, translates them for the host you pick, and tells you what does not carry over.
 
-It is not a new chat app and not a new model. It does not install Claude Code, Kiro, Codex, Antigravity CLI, or Grok Build CLI, and it does not sign you in. If you only want to open those hosts and talk, you do not need Agent2Host.
+## One Agent, five hosts, three different answers
 
-This is a public alpha, not a stable 1.0. `a2h version` prints the exact build.
+`ops-desk/deploy-guard` is an example Agent in this repository. It reviews deployments and must not change anything, so it requires a read-only sandbox. We ran `a2h check` on it for every supported host:
+
+| Host | Answer | Why |
+| --- | --- | --- |
+| Codex | Ready to run | The required sandbox is available. Command rules you saved in Codex can still bypass it. |
+| Claude Code | Review limits | Some tools may still reach the network. |
+| Grok Build CLI | Review limits | Programs that ignore proxy settings can still connect. The project needs your trust. |
+| Kiro | **Cannot run** | It cannot provide the required sandbox. |
+| Antigravity CLI | **Cannot run** | The required sandbox cannot be verified. |
+
+```text
+$ a2h check ops-desk/deploy-guard --host kiro --project ~/projects/shop
+Project  "/Users/you/projects/shop"
+Cannot run ops-desk/deploy-guard in Kiro.
+Kiro cannot provide the required sandbox.
+```
+
+A copied prompt or skill has no such check. These answers come from alpha.7 on macOS with Codex 0.180.0, Claude Code 2.1.358, Grok 2.0.25, Kiro 2.21.0, and Antigravity CLI 1.6.6. Your host versions and settings can change them, so run `check` on your own machine.
+
+## Why use it
+
+- **One definition.** Procedure, skills, context, MCP tools, hooks, and permissions live in one folder that you can put under version control.
+- **No silent downgrade.** If a host cannot meet a required rule, Agent2Host refuses to start it. If a limit cannot be verified, it says so first.
+- **Your host stays yours.** You keep its interface, your login, and your model choice. Session files are temporary, and Agent2Host does not write them into your own host folders.
+- **The Agent you checked is the Agent you run.** `register` stores an exact snapshot. Later edits have no effect until you register again.
+
+Use it if you move between hosts, share an agent with people who use a different one, or need to know whether a limit really holds. If you only want to open one host and talk, you do not need it.
+
+## What it is not
+
+It is not a chat app, a model, or a skill marketplace. It runs **one Agent per session**. It does not install the hosts or sign you in. It also cannot make every host equally strict: an ordinary session [may read files outside your project](docs/reference/hosts-and-limits.md#filesystem-read-limitation).
+
+This is a public alpha, not a stable 1.0. The current release is `0.1.0-alpha.7`. See the [release notes](CHANGELOG.md).
 
 ```text
 Folder on disk
